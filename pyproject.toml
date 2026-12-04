@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pixsift"
+version = "0.2.0"
+description = "Find duplicate photos and quarantine them safely (never deletes)."
+requires-python = ">=3.10"
+dependencies = [
+    "sqlalchemy>=2.0",
+    "alembic>=1.13",
+    "pillow>=10.0",
+    "pillow-heif>=0.16",
+    "streamlit>=1.35",
+    "psycopg[binary]>=3.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.5"]
+
+[project.scripts]
+pixsift = "pixsift.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["pixsift*"]
+
+[tool.setuptools.package-data]
+pixsift = ["migrations/*.py", "migrations/versions/*.py", "migrations/*.mako"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

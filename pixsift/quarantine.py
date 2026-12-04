@@ -1,0 +1,124 @@
+"""Stage 2: move duplicates into _pixsift_quarantine/ and restore them. Never deletes anything.
+
+Order for every move: checks -> manifest line written -> file moved (rename on the same drive)
+-> database updated. If anything fails before the move, the file is not touched.
+"""
+import json
+import os
+from datetime import datetime
+
+from sqlalchemy import insert, select, update
+
+from pixsift import config
+from pixsift.db import actions, files, group_members, groups, scans
+from pixsift.scan import sha256_file
+
+
+class QuarantineError(Exception):
+    pass
+
+
+def quarantine_target(root: str, path: str) -> str:
+    """Where a file goes: <root>/_pixsift_quarantine/<same sub-folders>/<name>."""
+    try:
+        rel = os.path.relpath(path, root)
+    except ValueError:  # Windows: different drive
+        raise QuarantineError(f"{path} is not inside {root}") from None
+    if rel.startswith("..") or os.path.isabs(rel):
+        raise QuarantineError(f"{path} is not inside {root}")
+    return os.path.join(root, config.QUARANTINE_DIR_NAME, rel)
+
+
+def write_manifest(root: str, entry: dict) -> None:
+    qdir = os.path.join(root, config.QUARANTINE_DIR_NAME)
+    os.makedirs(qdir, exist_ok=True)
+    with open(os.path.join(qdir, config.MANIFEST_NAME), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry, default=str) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def _move(src: str, dst: str) -> None:
+    if os.path.exists(dst):
+        raise QuarantineError(f"target already exists, not overwriting: {dst}")
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    os.rename(src, dst)  # same drive: a rename, never a copy + delete
+
+
+def _file_hash(row) -> str:
+    """The file's SHA-256 now. Files hashed in the scan must still match it."""
+    current = sha256_file(row.path)
+    if row.sha256 and current != row.sha256:
+        raise QuarantineError(f"file changed since the scan, re-scan first: {row.path}")
+    return current
+
+
+def quarantine_group(engine, group_id: int, keeper_file_id: int, file_ids: list[int]) -> list[int]:
+    """Quarantine file_ids from a group, keeping keeper_file_id. Returns new action ids."""
+    if keeper_file_id in file_ids:
+        raise QuarantineError("the keeper cannot be quarantined")
+    with engine.connect() as conn:
+        root = conn.execute(
+            select(scans.c.root).join(groups, groups.c.scan_id == scans.c.id)
+            .where(groups.c.id == group_id)
+        ).scalar_one()
+        members = conn.execute(
+            select(files).join(group_members, group_members.c.file_id == files.c.id)
+            .where(group_members.c.group_id == group_id)
+        ).all()
+    by_id = {m.id: m for m in members}
+    if keeper_file_id not in by_id or any(fid not in by_id for fid in file_ids):
+        raise QuarantineError("file is not in this group")
+    keeper = by_id[keeper_file_id]
+    if keeper.status != "ok" or not os.path.isfile(keeper.path):
+        raise QuarantineError(f"keeper is missing, nothing moved: {keeper.path}")
+    keeper_hash = _file_hash(keeper)
+
+    with engine.begin() as conn:  # remember the owner's keeper choice
+        conn.execute(update(group_members).where(group_members.c.group_id == group_id)
+                     .values(is_keeper=group_members.c.file_id == keeper_file_id))
+
+    done = []
+    for fid in file_ids:
+        row = by_id[fid]
+        if row.status == "quarantined":
+            continue
+        if _file_hash(row) != keeper_hash:  # never lose the last copy of an image
+            raise QuarantineError(f"not an exact copy of the keeper: {row.path}")
+        target = quarantine_target(root, row.path)
+        if os.path.exists(target):
+            raise QuarantineError(f"target already exists, not overwriting: {target}")
+        now = datetime.now()
+        write_manifest(root, {"event": "quarantine", "at": now, "file_id": fid,
+                              "from": row.path, "to": target, "sha256": keeper_hash})
+        _move(row.path, target)
+        with engine.begin() as conn:
+            action_id = conn.execute(insert(actions).values(
+                file_id=fid, from_path=row.path, to_path=target, done_at=now,
+            )).inserted_primary_key[0]
+            conn.execute(update(files).where(files.c.id == fid).values(status="quarantined"))
+        done.append(action_id)
+    return done
+
+
+def restore(engine, action_id: int) -> None:
+    """Move one quarantined file back to where it was."""
+    with engine.connect() as conn:
+        act = conn.execute(select(actions).where(actions.c.id == action_id)).one()
+        root = conn.execute(
+            select(scans.c.root).join(files, files.c.scan_id == scans.c.id)
+            .where(files.c.id == act.file_id)
+        ).scalar_one()
+    if act.undone_at is not None:
+        return
+    if not os.path.isfile(act.to_path):
+        raise QuarantineError(f"quarantined file is missing: {act.to_path}")
+    if os.path.exists(act.from_path):
+        raise QuarantineError(f"something already exists at the original place: {act.from_path}")
+    now = datetime.now()
+    write_manifest(root, {"event": "restore", "at": now, "file_id": act.file_id,
+                          "from": act.to_path, "to": act.from_path})
+    _move(act.to_path, act.from_path)
+    with engine.begin() as conn:
+        conn.execute(update(actions).where(actions.c.id == action_id).values(undone_at=now))
+        conn.execute(update(files).where(files.c.id == act.file_id).values(status="ok"))
