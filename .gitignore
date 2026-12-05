@@ -6,3 +6,11 @@ venv/
 
 .pytest_cache/
 .ruff_cache/
+
+# Kept local only (owner, 5 Dec 2026): not pushed to git
+docs/
+tests/
+CLAUDE.md
+.github/
+ci.yml
+handoff/

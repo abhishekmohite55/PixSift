@@ -1,4 +1,5 @@
 """PixSift review app (Streamlit). Start with: pixsift ui"""
+import base64
 import html
 import io
 import os
@@ -19,11 +20,12 @@ from pixsift.drives import (
     parent_folder,
     path_crumbs,
 )
-from pixsift.keeper import pick_keeper
+from pixsift.keeper import pick_keeper, plan_quarantine
 from pixsift.progress import PHASE_LABELS, FolderCard, fraction, relative_inside
 from pixsift.quarantine import QuarantineError, quarantine_group, restore
 from pixsift.report import latest_scan_id, scan_report, storage_info
 from pixsift.scan import start_background_scan
+from pixsift.tiles import tile_grid
 
 st.set_page_config(page_title="PixSift", page_icon=":material/photo_library:", layout="wide")
 
@@ -62,6 +64,11 @@ st.html("""<style>
 .ps-fact {background:#17191C;border:1px solid #2B2E33;border-radius:0.6rem;padding:0.55rem 0.7rem}
 .ps-fact b {display:block;font-size:0.92rem;font-weight:600;word-break:break-all}
 .st-key-folder_list button {justify-content:flex-start}
+/* compact layout: less top space, smaller buttons and dropdowns */
+[data-testid="stMainBlockContainer"] {padding-top:1.2rem}
+[data-testid^="stBaseButton"] {min-height:2rem;padding:0.2rem 0.7rem;font-size:0.85rem}
+[data-baseweb="select"] > div {min-height:2rem;font-size:0.85rem}
+.st-key-page_pills {margin-bottom:0.3rem}
 </style>""")
 
 
@@ -94,17 +101,6 @@ def thumbnail(path: str, mtime: float) -> bytes | None:
             return buf.getvalue()
     except Exception:
         return None
-
-
-def show_thumb(path: str):
-    try:
-        data = thumbnail(path, os.path.getmtime(path))
-    except OSError:
-        data = None
-    if data:
-        st.image(data, width="stretch")
-    else:
-        st.caption("(no preview)")
 
 
 @st.cache_data(ttl=30, show_spinner=False)
@@ -383,9 +379,14 @@ def live_scan_view():
 
     if not job.running and ss.live_polling:  # scan just ended: full rerun stops the refresh
         ss.live_polling = False
-        if job.scan_id:
+        if job.scan_id:  # finished (a stopped scan saves nothing): jump to Review
             ss.last_scan = job.scan_id
-        st.rerun()
+            r = scan_report(engine, job.scan_id)
+            ss.pending = {"page": REVIEW, "review_scan": job.scan_id, "page_no": 1}
+            ss.flash = ("success", f"Scan #{job.scan_id} complete: {r['images']:,} images, "
+                        f"{r['exact_groups']:,} duplicate groups, "
+                        f"{r['gb_reclaimable']} GB reclaimable.")
+        st.rerun(scope="app")
 
 
 def storage_panel():
@@ -435,11 +436,108 @@ def storage_panel():
                        "The password is in docker-compose.yml.")
 
 
-# ---------------------------------------------------------------- tabs
-tab_scan, tab_review, tab_restore, tab_report = st.tabs(
-    ["Scan", "Review duplicates", "Quarantine & restore", "Report"])
+# ---------------------------------------------------------------- review page pieces
+SCAN, REVIEW, RESTORE, REPORT = "Scan", "Review duplicates", "Quarantine & restore", "Report"
 
-with tab_scan:
+
+def tile_data(m, suggested_id, quarantined_path):
+    path = quarantined_path or m.path
+    try:
+        raw = thumbnail(path, os.path.getmtime(path))
+    except OSError:
+        raw = None
+    res = f"{m.width}×{m.height}" if m.width else "?"
+    date = m.taken_at or m.modified_at
+    return {
+        "id": m.id, "path": m.path, "name": os.path.basename(m.path),
+        "folder": os.path.dirname(m.path),
+        "info": f"{mb(m.size_bytes)} · {res} · {date:%d %b %Y}",
+        "src": "data:image/jpeg;base64," + base64.b64encode(raw).decode() if raw else None,
+        "keeper": m.id == suggested_id, "selected": m.id in ss.selected,
+        "quarantined": m.status == "quarantined",
+    }
+
+
+def toggle(file_id):
+    ss.selected ^= {int(file_id)}
+
+
+def restore_file(file_id):
+    act = open_actions([int(file_id)])
+    try:
+        if act:
+            restore(engine, act[0].id)
+    except (QuarantineError, OSError) as exc:
+        ss.flash = ("error", str(exc))
+
+
+def set_page_no(n):
+    ss.page_no = n
+
+
+@st.dialog("Quarantine selected images?")
+def confirm_quarantine(plan, blocked, total_bytes):
+    n = sum(len(ids) for _, _, ids in plan)
+    st.write(f"Move **{n:,} images** ({mb(total_bytes)}) from **{len(plan):,} groups** into "
+             f"`{config.QUARANTINE_DIR_NAME}`. Nothing is deleted; you can restore them later.")
+    if blocked:
+        st.warning(f"{len(blocked)} group(s) skipped: every copy was selected, and PixSift "
+                   "always keeps one. Unselect one image in: "
+                   + ", ".join(f"#{g}" for g in blocked))
+    c1, c2 = st.columns(2)
+    if c1.button("Yes, quarantine", type="primary", disabled=not plan):
+        moved, errors = 0, []
+        for group_id, keeper_id, ids in plan:
+            try:
+                moved += len(quarantine_group(engine, group_id, keeper_id, ids))
+            except (QuarantineError, OSError) as exc:
+                errors.append(f"Group #{group_id}: {exc}")
+        ss.selected = set()
+        ss.flash = (("warning", f"Quarantined {moved:,} images. Problems: " + " | ".join(errors))
+                    if errors else ("success", f"Quarantined {moved:,} images. "
+                                    "Keep reviewing, or see them in Quarantine & restore."))
+        st.rerun()
+    if c2.button("Cancel"):
+        st.rerun()
+
+
+def pager(pages: int, where: str, c1, c2, c3):
+    ss[f"pg_{where}"] = ss.page_no
+    c1.button("◀ Previous", key=f"prev_{where}", disabled=ss.page_no <= 1,
+              on_click=set_page_no, args=(ss.page_no - 1,))
+    c2.selectbox("Page", range(1, pages + 1), key=f"pg_{where}",
+                 format_func=lambda i: f"Page {i} of {pages}", label_visibility="collapsed",
+                 on_change=lambda: set_page_no(ss[f"pg_{where}"]))
+    c3.button("Next ▶", key=f"next_{where}", disabled=ss.page_no >= pages,
+              on_click=set_page_no, args=(ss.page_no + 1,))
+
+
+def selection_bar(data, where: str, c1, c2):
+    live = {m.id: m for _, ms in data for m in ms if m.status != "quarantined"}
+    ss.selected &= set(live)
+    total = sum(live[i].size_bytes for i in ss.selected)
+    c1.markdown(f"**Selected for quarantine: {len(ss.selected):,} images ({mb(total)})** "
+                "across all pages")
+    if c2.button(f"Quarantine selected ({len(ss.selected):,})", type="primary",
+                 key=f"qsel_{where}", disabled=not ss.selected):
+        plan, blocked = plan_quarantine([(g.id, ms) for g, ms in data], ss.selected)
+        planned = {i for _, _, ids in plan for i in ids}
+        confirm_quarantine(plan, blocked, sum(live[i].size_bytes for i in planned))
+
+
+# A step switcher instead of st.tabs: tabs cannot be switched from code (needed after a scan).
+for k, v in ss.pop("pending", {}).items():  # widget values set by the previous run
+    ss[k] = v
+ss.setdefault("page", SCAN)
+ss.setdefault("selected", set())  # file ids marked for quarantine, kept across pages
+with st.container(horizontal=True, horizontal_alignment="center", key="page_pills"):
+    page = st.pills("Step", [SCAN, REVIEW, RESTORE, REPORT], key="page",
+                    label_visibility="collapsed") or SCAN
+if ss.get("flash"):
+    kind, text = ss.pop("flash")
+    getattr(st, kind)(text)
+
+if page == SCAN:
     if scan_running():
         st.markdown(f"#### Scanning `{ss.scan_job.root}`")
         st.caption("The folder browser comes back when the scan ends or you stop it.")
@@ -459,67 +557,69 @@ with tab_scan:
     st.divider()
     storage_panel()
 
-with tab_review:
-    scan_id = pick_scan("Scan", "review_scan")
+if page == REVIEW:
+    # Row 1: scan · groups per page · pager
+    r1 = st.columns([3, 1.1, 0.8, 1.4, 0.8], vertical_alignment="bottom")
+    with r1[0]:
+        scan_id = pick_scan("Scan", "review_scan")
     if scan_id:
+        options = list(config.GROUPS_PER_PAGE_OPTIONS)
+        per_page = r1[1].selectbox("Groups per page", options, key="per_page",
+                                   index=options.index(config.GROUPS_PER_PAGE))
         data = load_groups(scan_id)
-        hide_done = st.checkbox("Hide groups already cleaned up", value=True)
-        if hide_done:
+        if ss.get("hide_done", True):
             data = [(g, ms) for g, ms in data
                     if sum(m.status != "quarantined" for m in ms) > 1]
-        st.caption(f"{len(data):,} groups, biggest saving first. ⭐ = suggested keeper "
-                   "(highest resolution, then largest file, then oldest date).")
-        pages = max(1, -(-len(data) // config.GROUPS_PER_PAGE))
-        page = st.number_input("Page", 1, pages, 1) if pages > 1 else 1
-        start = (page - 1) * config.GROUPS_PER_PAGE
-        for g, ms in data[start:start + config.GROUPS_PER_PAGE]:
-            live = [m for m in ms if m.status != "quarantined"]
-            suggested = pick_keeper(live) if live else None
-            stored = next((m for m in live if m.is_keeper), None)
-            default_keeper = stored or suggested
-            with st.container(border=True):
-                st.markdown(f"##### Group #{g.id} · {len(ms)} copies · "
-                            f"{mb(g.reclaimable_bytes)} reclaimable")
-                cols = st.columns(min(len(ms), 4))
-                for i, m in enumerate(ms):
-                    with cols[i % len(cols)]:
-                        shown = m.path
-                        if m.status == "quarantined":
-                            act = open_actions([m.id])
-                            shown = act[0].to_path if act else m.path
-                        show_thumb(shown)
-                        star = "⭐ " if suggested is not None and m.id == suggested.id else ""
-                        st.markdown(f"{star}`{m.path}`")
-                        res = f"{m.width}×{m.height}" if m.width else "?"
-                        date = m.taken_at or m.modified_at
-                        st.caption(f"{mb(m.size_bytes)} · {res} · {date:%d %b %Y}"
-                                   f"{' (photo taken)' if m.taken_at else ' (modified)'}")
-                        if m.status == "quarantined":
-                            st.warning("In quarantine")
-                            if act and st.button("Restore", key=f"r{g.id}-{m.id}"):
-                                try:
-                                    restore(engine, act[0].id)
-                                    st.rerun()
-                                except QuarantineError as exc:
-                                    st.error(str(exc))
-                if len(live) < 2:
-                    st.success("Cleaned up: one copy kept.")
-                    continue
-                keep_id = st.radio(
-                    "Keep which copy?", [m.id for m in live], horizontal=False,
-                    index=[m.id for m in live].index(default_keeper.id), key=f"k{g.id}",
-                    format_func=lambda i, ms=live: next(m.path for m in ms if m.id == i))
-                others = [m.id for m in live if m.id != keep_id]
-                if st.button(f"Quarantine the other {len(others)} cop"
-                             f"{'y' if len(others) == 1 else 'ies'}", key=f"q{g.id}",
-                             type="primary"):
-                    try:
-                        quarantine_group(engine, g.id, keep_id, others)
-                        st.rerun()
-                    except (QuarantineError, OSError) as exc:
-                        st.error(f"Stopped, nothing more moved: {exc}")
+        pages = max(1, -(-len(data) // per_page))
+        ss.page_no = min(max(1, ss.get("page_no", 1)), pages)
+        pager(pages, "top", r1[2], r1[3], r1[4])
+        start = (ss.page_no - 1) * per_page
+        shown = data[start:start + per_page]
 
-with tab_restore:
+        n_images = sum(len(ms) for _, ms in data)
+        extra = sum(sum(m.status != "quarantined" for m in ms) - 1 for _, ms in data)
+        reclaim = sum(g.reclaimable_bytes for g, _ in data)
+        st.markdown(f"**{len(data):,} duplicate groups · {n_images:,} images · "
+                    f"{extra:,} extra copies · up to {mb(reclaim)} to free**  \n"
+                    "<small>Click an image to mark it for quarantine; click again to undo. "
+                    "★ = suggested keeper. Your selection is kept across pages.</small>",
+                    unsafe_allow_html=True)
+
+        # Row 2: filters and selection actions
+        r2 = st.columns([1.3, 1.5, 0.9, 2.2, 1.3], vertical_alignment="center")
+        r2[0].checkbox("Hide cleaned-up groups", value=True, key="hide_done")
+        if r2[1].button("Select suggested extras on this page",
+                        help="Marks every copy except the ★ suggested keeper"):
+            for _, ms in shown:
+                alive = [m for m in ms if m.status != "quarantined"]
+                if len(alive) > 1:
+                    keeper = pick_keeper(alive)
+                    ss.selected |= {m.id for m in alive if m.id != keeper.id}
+            st.rerun()
+        if r2[2].button("Clear selection", disabled=not ss.selected):
+            ss.selected = set()
+            st.rerun()
+        selection_bar(data, "top", r2[3], r2[4])
+
+        # Groups: one box per group, sized to its images; boxes wrap with the window width
+        boxes = []
+        for g, ms in shown:
+            alive = [m for m in ms if m.status != "quarantined"]
+            suggested = pick_keeper(alive).id if alive else None
+            q_paths = {a.file_id: a.to_path for a in
+                       open_actions([m.id for m in ms if m.status == "quarantined"])}
+            boxes.append({"title": f"Group #{g.id}",
+                          "subtitle": f"{len(ms)} copies · {mb(g.reclaimable_bytes)}",
+                          "tiles": [tile_data(m, suggested, q_paths.get(m.id)) for m in ms]})
+        tile_grid(boxes, config.TILE_PX, key="tiles_page", on_toggle=toggle,
+                  on_restore=restore_file)
+
+        # Bottom: pager and the quarantine button
+        b = st.columns([0.8, 1.4, 0.8, 2.2, 1.3], vertical_alignment="center")
+        pager(pages, "bottom", b[0], b[1], b[2])
+        selection_bar(data, "bottom", b[3], b[4])
+
+if page == RESTORE:
     st.write(f"Quarantined files sit in `{config.QUARANTINE_DIR_NAME}` inside the scanned "
              "folder, keeping their sub-folders. PixSift never deletes; empty that folder "
              "yourself when you are sure.")
@@ -548,7 +648,7 @@ with tab_restore:
                 except (QuarantineError, OSError) as exc:
                     st.error(str(exc))
 
-with tab_report:
+if page == REPORT:
     scan_id = pick_scan("Scan", "report_scan")
     if scan_id:
         r = scan_report(engine, scan_id)

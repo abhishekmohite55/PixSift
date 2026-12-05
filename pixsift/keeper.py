@@ -12,3 +12,24 @@ def keeper_sort_key(f) -> tuple:
 def pick_keeper(members):
     """Return the member PixSift suggests keeping. Works on any object with the file fields."""
     return min(members, key=keeper_sort_key)
+
+
+def plan_quarantine(groups, selected: set[int]):
+    """Turn selected file ids into quarantine work, never emptying a group.
+
+    groups: (group_id, members) pairs; members have id and status.
+    Returns (plan, blocked): plan = [(group_id, keeper_id, [file ids to move])],
+    blocked = group ids where every remaining copy was selected (skipped).
+    """
+    plan, blocked = [], []
+    for group_id, members in groups:
+        alive = [m for m in members if m.status != "quarantined"]
+        picked = [m.id for m in alive if m.id in selected]
+        if not picked:
+            continue
+        keep = [m for m in alive if m.id not in selected]
+        if not keep:
+            blocked.append(group_id)
+            continue
+        plan.append((group_id, pick_keeper(keep).id, picked))
+    return plan, blocked
