@@ -33,3 +33,7 @@ DOCKER_VOLUME = "pixsift_pixsift_pg"  # compose prefixes the folder name: <folde
 SCAN_REFRESH_SECONDS = 1.0  # how often the live scan view updates
 MAX_FOLDER_CARDS = 24  # folder cards shown at once in the live scan view
 MAX_BROWSER_FOLDERS = 300  # sub-folders listed at once in the folder browser
+
+# Keeper rule: the owner marks folders "Keep here" or "Delete from here" in the review popup.
+DUMP_FOLDERS_FILE = PROJECT_DIR / "dump_folders.json"  # owner's folder choices, per scanned folder
+UI_STATE_FILE = PROJECT_DIR / "ui_state.json"  # selected images per scan, kept across restarts

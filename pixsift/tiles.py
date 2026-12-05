@@ -10,32 +10,41 @@ import streamlit as st
 
 CSS = """
 .page { display: grid; grid-auto-flow: row dense; gap: 12px; align-items: start; }
-.group { min-width: 0; box-sizing: border-box; padding: 8px 10px 10px;
-         border: 1px solid var(--st-border-color, #2B2E33); border-radius: 10px; }
-.title { font-size: 13px; margin: 0 0 6px; color: var(--st-text-color); }
-.title b { font-weight: 600; }
+.group { min-width: 0; box-sizing: border-box; padding: 12px;
+         background: var(--ps-raised, #17191C); border-radius: 12px; }
+.title { font-size: 13px; margin: 0 0 8px; color: var(--ps-muted, #9A9893); }
+.title b { font-weight: 500; color: var(--ps-text, #E8E6E1); }
 .grid { display: flex; flex-wrap: wrap; gap: 8px; }
-.tile { box-sizing: border-box; border: 3px solid transparent; border-radius: 8px; padding: 4px;
-        cursor: pointer; position: relative; background: var(--st-secondary-background-color);
-        font-size: 11px; line-height: 1.25; color: var(--st-text-color); }
-.tile:hover { border-color: var(--st-border-color, #bbb); }
-.tile.sel { border-color: #e5484d; background: rgba(229, 72, 77, 0.12); }
-.tile.done { cursor: default; opacity: 0.55; }
-.tile img { width: 100%; height: 95px; object-fit: contain; display: block;
-            background: rgba(0, 0, 0, 0.06); border-radius: 4px; }
-.tile.sel img { opacity: 0.6; }
-.box { position: absolute; top: 8px; left: 8px; width: 22px; height: 22px; border-radius: 4px;
-       background: #fff; border: 2px solid #888; color: #fff; font-weight: bold;
-       display: flex; align-items: center; justify-content: center; font-size: 15px; }
-.tile.sel .box { background: #e5484d; border-color: #e5484d; }
-.badge { display: inline-block; padding: 1px 6px; border-radius: 10px; margin-top: 3px;
-         font-size: 11px; }
-.keep { background: #fff3c4; color: #6b5300; }
-.q { background: #e5484d; color: #fff; }
-.qdone { background: #888; color: #fff; }
-.name { font-weight: 600; word-break: break-all; margin-top: 4px; }
-.dir { opacity: 0.75; word-break: break-all; }
-.restore { margin-top: 4px; font-size: 11px; cursor: pointer; }
+.tile { box-sizing: border-box; border: 2px solid transparent; border-radius: 8px; padding: 4px;
+        cursor: pointer; position: relative; background: var(--ps-bg, #111214);
+        font-size: 12px; line-height: 16px; color: var(--ps-muted, #9A9893);
+        transition: border-color 120ms ease-out, background-color 120ms ease-out; }
+.tile:hover { border-color: var(--ps-line, #2B2E33); }
+.tile:focus-visible { outline: 2px solid var(--ps-accent, #E9A23B); outline-offset: 2px; }
+.tile.sel { border-color: var(--ps-bad, #D9776F); }
+.tile.done { cursor: default; opacity: 0.5; }
+.tile img { width: 100%; height: 96px; object-fit: contain; display: block;
+            background: #000; border-radius: 4px; transition: opacity 120ms ease-out; }
+.tile.sel img { opacity: 0.4; }
+.nopreview { height: 96px; display: flex; align-items: center; justify-content: center;
+             background: #000; border-radius: 4px; }
+.box { position: absolute; top: 8px; right: 8px; width: 20px; height: 20px; border-radius: 4px;
+       box-sizing: border-box; border: 1.5px solid var(--ps-muted, #9A9893);
+       background: rgba(17, 18, 20, 0.7); color: var(--ps-bg, #111214); font-size: 13px;
+       display: flex; align-items: center; justify-content: center; }
+.tile.sel .box { background: var(--ps-bad, #D9776F); border-color: var(--ps-bad, #D9776F); }
+.keep { position: absolute; top: 4px; left: 4px; padding: 2px 8px; border-radius: 4px 0 4px 0;
+        background: var(--ps-accent, #E9A23B); color: #111214; font-size: 12px; font-weight: 500; }
+.state { margin-top: 4px; font-weight: 500; color: var(--ps-bad, #D9776F); }
+.state.qdone { color: var(--ps-muted, #9A9893); }
+.name { font-weight: 500; word-break: break-all; margin-top: 8px; color: var(--ps-text, #E8E6E1); }
+.dir { word-break: break-all; }
+.info { font-variant-numeric: tabular-nums; }
+.restore { margin-top: 8px; font: inherit; padding: 4px 12px; cursor: pointer;
+           border-radius: 8px; border: 1px solid var(--ps-line, #2B2E33);
+           background: transparent; color: var(--ps-text, #E8E6E1); }
+.restore:hover { border-color: var(--ps-accent, #E9A23B); }
+@media (prefers-reduced-motion: reduce) { .tile, .tile img { transition: none; } }
 """
 
 JS = """
@@ -61,7 +70,7 @@ export default function (component) {
   box.dataset.copies = g.tiles.length;
   const title = el('div', 'title');
   title.appendChild(el('b', '', g.title));
-  title.appendChild(document.createTextNode(' · ' + g.subtitle));
+  title.appendChild(document.createTextNode(', ' + g.subtitle));
   box.appendChild(title);
   const grid = el('div', 'grid');
   box.appendChild(grid);
@@ -70,16 +79,18 @@ export default function (component) {
     const tile = el('div', 'tile' + (t.selected ? ' sel' : '') + (t.quarantined ? ' done' : ''));
     tile.style.width = (data.tile_px || 170) + 'px';
     tile.title = t.path;
+    if (!t.quarantined) { tile.tabIndex = 0; tile.setAttribute('role', 'checkbox');
+      tile.setAttribute('aria-checked', String(!!t.selected)); }
     if (t.src) { const img = el('img'); img.src = t.src; img.alt = t.name; tile.appendChild(img); }
-    else { tile.appendChild(el('div', '', '(no preview)')); }
+    else { tile.appendChild(el('div', 'nopreview', 'No preview')); }
     if (!t.quarantined) tile.appendChild(el('div', 'box', t.selected ? '✓' : ''));
     tile.appendChild(el('div', 'name', t.name));
     tile.appendChild(el('div', 'dir', t.folder));
-    tile.appendChild(el('div', '', t.info));
-    if (t.keeper) tile.appendChild(el('span', 'badge keep', '★ suggested keeper'));
-    if (t.selected) tile.appendChild(el('span', 'badge q', 'Will be quarantined'));
+    tile.appendChild(el('div', 'info', t.info));
+    if (t.keeper) tile.appendChild(el('span', 'keep', 'Keep'));
+    if (t.selected) tile.appendChild(el('div', 'state', 'Move to quarantine'));
     if (t.quarantined) {
-      tile.appendChild(el('span', 'badge qdone', 'In quarantine'));
+      tile.appendChild(el('div', 'state qdone', 'In quarantine'));
       const b = el('button', 'restore', 'Restore');
       b.onclick = (e) => { e.stopPropagation(); setTriggerValue('restore', t.id); };
       tile.appendChild(b);
@@ -88,6 +99,8 @@ export default function (component) {
         tile.classList.toggle('sel');  // instant feedback; Python re-renders the real state
         setTriggerValue('toggle', t.id);
       };
+      tile.onkeydown = (e) => { if (e.key === ' ' || e.key === 'Enter') {
+        e.preventDefault(); tile.onclick(); } };
     }
     grid.appendChild(tile);
   }
