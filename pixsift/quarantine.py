@@ -11,7 +11,7 @@ from sqlalchemy import insert, select, update
 
 from pixsift import config
 from pixsift.db import actions, files, group_members, groups, scans
-from pixsift.scan import sha256_file
+from pixsift.imagefacts import sha256_file
 
 
 class QuarantineError(Exception):
@@ -73,14 +73,8 @@ def _check_before_move(kind: str, row, keeper_hash: str) -> str:
     return moved_hash
 
 
-def quarantine_group(engine, group_id: int, keeper_file_id: int, file_ids: list[int]) -> list[int]:
-    """Quarantine file_ids from a group, keeping keeper_file_id. Returns new action ids.
-
-    Exact groups: every moved file must still be byte-identical to the keeper.
-    Near groups (Stage 3): copies differ by design, so each moved file must be unchanged
-    since the scan instead; the keeper must still exist in both cases."""
-    if keeper_file_id in file_ids:
-        raise QuarantineError("the keeper cannot be quarantined")
+def _load_group(engine, group_id: int, keeper_file_id: int, file_ids: list[int]):
+    """Scan root, group kind and members by id. Every file named must be in the group."""
     with engine.connect() as conn:
         root, kind = conn.execute(
             select(scans.c.root, groups.c.kind).join(groups, groups.c.scan_id == scans.c.id)
@@ -93,35 +87,53 @@ def quarantine_group(engine, group_id: int, keeper_file_id: int, file_ids: list[
     by_id = {m.id: m for m in members}
     if keeper_file_id not in by_id or any(fid not in by_id for fid in file_ids):
         raise QuarantineError("file is not in this group")
-    keeper = by_id[keeper_file_id]
+    return root, kind, by_id
+
+
+def _check_keeper(keeper) -> str:
+    """The keeper must still be on disk; returns its SHA-256 now."""
     if keeper.status != "ok" or not os.path.isfile(keeper.path):
         raise QuarantineError(f"keeper is missing, nothing moved: {keeper.path}")
-    keeper_hash = _file_hash(keeper)
+    return _file_hash(keeper)
 
+
+def _set_keeper(engine, group_id: int, keeper_file_id: int) -> None:
     with engine.begin() as conn:  # remember the owner's keeper choice
         conn.execute(update(group_members).where(group_members.c.group_id == group_id)
                      .values(is_keeper=group_members.c.file_id == keeper_file_id))
 
-    done = []
-    for fid in file_ids:
-        row = by_id[fid]
-        if row.status == "quarantined":
-            continue
-        moved_hash = _check_before_move(kind, row, keeper_hash)
-        target = quarantine_target(root, row.path)
-        if os.path.exists(target):
-            raise QuarantineError(f"target already exists, not overwriting: {target}")
-        now = datetime.now()
-        write_manifest(root, {"event": "quarantine", "at": now, "file_id": fid,
-                              "from": row.path, "to": target, "sha256": moved_hash})
-        _move(row.path, target)
-        with engine.begin() as conn:
-            action_id = conn.execute(insert(actions).values(
-                file_id=fid, from_path=row.path, to_path=target, done_at=now,
-            )).inserted_primary_key[0]
-            conn.execute(update(files).where(files.c.id == fid).values(status="quarantined"))
-        done.append(action_id)
-    return done
+
+def _move_one(engine, root: str, kind: str, row, keeper_hash: str) -> int:
+    """Check one file, write its manifest line, move it, log it. Returns the action id."""
+    moved_hash = _check_before_move(kind, row, keeper_hash)
+    target = quarantine_target(root, row.path)
+    if os.path.exists(target):
+        raise QuarantineError(f"target already exists, not overwriting: {target}")
+    now = datetime.now()
+    write_manifest(root, {"event": "quarantine", "at": now, "file_id": row.id,
+                          "from": row.path, "to": target, "sha256": moved_hash})
+    _move(row.path, target)
+    with engine.begin() as conn:
+        action_id = conn.execute(insert(actions).values(
+            file_id=row.id, from_path=row.path, to_path=target, done_at=now,
+        )).inserted_primary_key[0]
+        conn.execute(update(files).where(files.c.id == row.id).values(status="quarantined"))
+    return action_id
+
+
+def quarantine_group(engine, group_id: int, keeper_file_id: int, file_ids: list[int]) -> list[int]:
+    """Quarantine file_ids from a group, keeping keeper_file_id. Returns new action ids.
+
+    Exact groups: every moved file must still be byte-identical to the keeper.
+    Near groups (Stage 3): copies differ by design, so each moved file must be unchanged
+    since the scan instead; the keeper must still exist in both cases."""
+    if keeper_file_id in file_ids:
+        raise QuarantineError("the keeper cannot be quarantined")
+    root, kind, by_id = _load_group(engine, group_id, keeper_file_id, file_ids)
+    keeper_hash = _check_keeper(by_id[keeper_file_id])
+    _set_keeper(engine, group_id, keeper_file_id)
+    return [_move_one(engine, root, kind, by_id[fid], keeper_hash)
+            for fid in file_ids if by_id[fid].status != "quarantined"]
 
 
 def restore(engine, action_id: int) -> None:

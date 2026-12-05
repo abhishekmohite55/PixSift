@@ -3,7 +3,6 @@ Stage 3: pHash for every readable image, near-duplicate groups.
 
 The scan is read-only: it opens files for reading and never changes the photos folder.
 """
-import hashlib
 import os
 import threading
 import time
@@ -13,28 +12,15 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime
 
-import imagehash
-from PIL import Image
-from sqlalchemy import insert
-
 from pixsift import config
-from pixsift.db import files, group_members, groups, init_db, scans
+from pixsift.db import init_db
+from pixsift.imagefacts import image_phash, is_image, read_image_facts, sha256_file
 from pixsift.keeper import pick_keeper
-from pixsift.near import join_pairs, near_pairs, to_bits
+from pixsift.near import join_pairs, near_pairs
 from pixsift.progress import ScanStopped, ScanTracker
-
-try:  # HEIC support (iPhone photos)
-    from pillow_heif import register_heif_opener
-
-    register_heif_opener()
-except ImportError:  # pragma: no cover
-    pass
+from pixsift.store import save_scan
 
 Progress = Callable[[str, int, int], None]  # (phase, done, total)
-
-EXIF_DATETIME_ORIGINAL = 36867
-EXIF_DATETIME = 306
-EXIF_IFD = 0x8769
 
 
 @dataclass
@@ -50,10 +36,6 @@ class FileInfo:
     status: str = "ok"
     error: str | None = None
     extra: dict = field(default_factory=dict)
-
-
-def is_image(name: str) -> bool:
-    return os.path.splitext(name)[1].lower() in config.IMAGE_EXTENSIONS
 
 
 def walk_images(root: str, tracker: ScanTracker | None = None) -> list[FileInfo]:
@@ -89,14 +71,6 @@ def same_size_candidates(items: Iterable[FileInfo]) -> list[FileInfo]:
     return [f for bucket in by_size.values() if len(bucket) > 1 for f in bucket]
 
 
-def sha256_file(path: str) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as fh:
-        while chunk := fh.read(config.HASH_CHUNK_BYTES):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def exact_groups(items: Iterable[FileInfo]) -> list[list[FileInfo]]:
     """Group hashed files by SHA-256; only groups with 2+ copies are returned."""
     by_hash: dict[str, list[FileInfo]] = defaultdict(list)
@@ -104,31 +78,6 @@ def exact_groups(items: Iterable[FileInfo]) -> list[list[FileInfo]]:
         if item.sha256:
             by_hash[item.sha256].append(item)
     return [sorted(g, key=lambda f: f.path) for g in by_hash.values() if len(g) > 1]
-
-
-def parse_exif_date(value) -> datetime | None:
-    if not value:
-        return None
-    try:
-        return datetime.strptime(str(value).strip("\x00 ")[:19], "%Y:%m:%d %H:%M:%S")
-    except ValueError:
-        return None
-
-
-def read_image_facts(path: str) -> tuple[int, int, datetime | None]:
-    """Width, height and EXIF date. Reads the header only, not the full pixels."""
-    with Image.open(path) as img:
-        width, height = img.size
-        exif = img.getexif()
-        taken = parse_exif_date(exif.get_ifd(EXIF_IFD).get(EXIF_DATETIME_ORIGINAL))
-        return width, height, taken or parse_exif_date(exif.get(EXIF_DATETIME))
-
-
-def image_phash(path: str) -> int:
-    """64-bit pHash as an int. JPEGs are decoded small first (draft), which is much faster."""
-    with Image.open(path) as img:
-        img.draft("RGB", (config.PHASH_DECODE_PX, config.PHASH_DECODE_PX))
-        return int(str(imagehash.phash(img)), 16)
 
 
 def near_groups(items: list[FileInfo], exact: list[list[FileInfo]],
@@ -186,6 +135,27 @@ def _run_parallel(fn, items: list[FileInfo], phase: str, progress: Progress | No
         progress(phase, 0, 0)
 
 
+def _hash_step(items: list[FileInfo], progress: Progress | None,
+               tracker: ScanTracker | None) -> list[FileInfo]:
+    """SHA-256 for files that share a size (only these can be exact copies). Returns them."""
+    candidates = same_size_candidates(items)
+    _run_parallel(_hash_one, candidates, "hash", progress, tracker)
+    return candidates
+
+
+def _facts_step(items: list[FileInfo], progress: Progress | None,
+                tracker: ScanTracker | None) -> None:
+    # Facts for every readable file: the keeper rule (Stage 2) and Stage 3 both need them.
+    _run_parallel(_facts_one, [f for f in items if f.status == "ok"], "facts", progress, tracker)
+
+
+def _phash_step(items: list[FileInfo], progress: Progress | None,
+                tracker: ScanTracker | None) -> None:
+    # pHash for every readable file (Stage 3): near duplicates need the full pixels.
+    _run_parallel(_phash_one, [f for f in items if f.status == "ok"], "phash", progress,
+                  tracker)
+
+
 def run_scan(root: str, progress: Progress | None = None, engine=None,
              tracker: ScanTracker | None = None, exact: bool = True, near: bool = True) -> int:
     """Scan root, save everything to the database, return the new scan id.
@@ -209,19 +179,12 @@ def run_scan(root: str, progress: Progress | None = None, engine=None,
     items = walk_images(root, tracker)
     t1 = time.perf_counter()
 
-    candidates = same_size_candidates(items) if exact else []
-    if exact:
-        _run_parallel(_hash_one, candidates, "hash", progress, tracker)
+    candidates = _hash_step(items, progress, tracker) if exact else []
     t2 = time.perf_counter()
-
-    # Facts for every readable file: the keeper rule (Stage 2) and Stage 3 both need them.
-    _run_parallel(_facts_one, [f for f in items if f.status == "ok"], "facts", progress, tracker)
+    _facts_step(items, progress, tracker)
     t3 = time.perf_counter()
-
-    # pHash for every readable file (Stage 3): near duplicates need the full pixels.
     if near:
-        _run_parallel(_phash_one, [f for f in items if f.status == "ok"], "phash", progress,
-                      tracker)
+        _phash_step(items, progress, tracker)
     t4 = time.perf_counter()
 
     dupes = exact_groups(f for f in items if f.status == "ok")
@@ -238,42 +201,6 @@ def run_scan(root: str, progress: Progress | None = None, engine=None,
         "seconds_facts": t3 - t2, "seconds_phash": t4 - t3 if near else None,
     }
     return save_scan(engine, scan_row, items, {"exact": dupes, "near": similar})
-
-
-def save_scan(engine, scan_row: dict, items: list[FileInfo],
-              found: dict[str, list[list[FileInfo]]]) -> int:
-    """Write the scan, its files and its groups in one transaction; return the scan id."""
-    with engine.begin() as conn:
-        scan_id = conn.execute(insert(scans).values(**scan_row)).inserted_primary_key[0]
-        for start in range(0, len(items), 1000):
-            save_files(conn, scan_id, items[start:start + 1000])
-        for kind, kind_groups in found.items():
-            for group in kind_groups:
-                save_group(conn, scan_id, kind, group, pick_keeper(group, kind=kind))
-    return scan_id
-
-
-def save_files(conn, scan_id: int, batch: list[FileInfo]) -> None:
-    """Insert a batch of files and remember each new row id in f.extra["id"]."""
-    rows = [{"scan_id": scan_id, "path": f.path, "size_bytes": f.size_bytes,
-             "modified_at": f.modified_at, "sha256": f.sha256, "width": f.width,
-             "height": f.height, "taken_at": f.taken_at, "status": f.status, "error": f.error,
-             "phash": to_bits(f.phash) if f.phash is not None else None}
-            for f in batch]
-    stmt = insert(files).returning(files.c.id, sort_by_parameter_order=True)
-    ids = conn.execute(stmt, rows).scalars().all()
-    for f, file_id in zip(batch, ids, strict=True):
-        f.extra["id"] = file_id
-
-
-def save_group(conn, scan_id: int, kind: str, group: list[FileInfo], keeper: FileInfo) -> None:
-    group_id = conn.execute(insert(groups).values(
-        scan_id=scan_id, kind=kind,
-        reclaimable_bytes=sum(f.size_bytes for f in group) - keeper.size_bytes,
-    )).inserted_primary_key[0]
-    conn.execute(insert(group_members), [
-        {"group_id": group_id, "file_id": f.extra["id"], "is_keeper": f is keeper} for f in group
-    ])
 
 
 def start_background_scan(root: str, engine, exact: bool = True,
