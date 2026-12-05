@@ -14,3 +14,7 @@ CLAUDE.md
 .github/
 ci.yml
 handoff/
+
+# Owner's dump-folder ticks (local paths)
+dump_folders.json
+ui_state.json
