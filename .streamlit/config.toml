@@ -8,7 +8,7 @@ secondaryBackgroundColor = "#1B1D20"
 textColor = "#E8E6E1"
 borderColor = "#2B2E33"
 showWidgetBorder = true
-baseRadius = "0.6rem"
+baseRadius = "0.5rem"
 font = "IBM Plex Sans:https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap, sans-serif"
 codeFont = "IBM Plex Mono:https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap, monospace"
 
