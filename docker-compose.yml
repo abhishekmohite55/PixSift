@@ -1,0 +1,22 @@
+# Postgres 17 + pgvector for PixSift.
+# Start:  docker compose up -d      Stop:  docker compose down   (data is kept in the volume)
+# Port 5433 on your PC, so it does not clash with any other Postgres you may have on 5432.
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    container_name: pixsift-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pixsift
+      POSTGRES_PASSWORD: pixsift
+      POSTGRES_DB: pixsift
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pixsift_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pixsift"]
+      interval: 5s
+      retries: 10
+volumes:
+  pixsift_pg:
