@@ -53,15 +53,27 @@ def _file_hash(row) -> str:
     return current
 
 
+def _check_unchanged(row) -> None:
+    """Near copies are not byte-identical and may have no stored hash: size and modified
+    time must still match the scan."""
+    st = os.stat(row.path)
+    if st.st_size != row.size_bytes or datetime.fromtimestamp(st.st_mtime) != row.modified_at:
+        raise QuarantineError(f"file changed since the scan, re-scan first: {row.path}")
+
+
 def quarantine_group(engine, group_id: int, keeper_file_id: int, file_ids: list[int]) -> list[int]:
-    """Quarantine file_ids from a group, keeping keeper_file_id. Returns new action ids."""
+    """Quarantine file_ids from a group, keeping keeper_file_id. Returns new action ids.
+
+    Exact groups: every moved file must still be byte-identical to the keeper.
+    Near groups (Stage 3): copies differ by design, so each moved file must be unchanged
+    since the scan instead; the keeper must still exist in both cases."""
     if keeper_file_id in file_ids:
         raise QuarantineError("the keeper cannot be quarantined")
     with engine.connect() as conn:
-        root = conn.execute(
-            select(scans.c.root).join(groups, groups.c.scan_id == scans.c.id)
+        root, kind = conn.execute(
+            select(scans.c.root, groups.c.kind).join(groups, groups.c.scan_id == scans.c.id)
             .where(groups.c.id == group_id)
-        ).scalar_one()
+        ).one()
         members = conn.execute(
             select(files).join(group_members, group_members.c.file_id == files.c.id)
             .where(group_members.c.group_id == group_id)
@@ -83,14 +95,19 @@ def quarantine_group(engine, group_id: int, keeper_file_id: int, file_ids: list[
         row = by_id[fid]
         if row.status == "quarantined":
             continue
-        if _file_hash(row) != keeper_hash:  # never lose the last copy of an image
-            raise QuarantineError(f"not an exact copy of the keeper: {row.path}")
+        if kind == "near":
+            _check_unchanged(row)
+            moved_hash = _file_hash(row)
+        else:
+            moved_hash = _file_hash(row)
+            if moved_hash != keeper_hash:  # never lose the last copy of an image
+                raise QuarantineError(f"not an exact copy of the keeper: {row.path}")
         target = quarantine_target(root, row.path)
         if os.path.exists(target):
             raise QuarantineError(f"target already exists, not overwriting: {target}")
         now = datetime.now()
         write_manifest(root, {"event": "quarantine", "at": now, "file_id": fid,
-                              "from": row.path, "to": target, "sha256": keeper_hash})
+                              "from": row.path, "to": target, "sha256": moved_hash})
         _move(row.path, target)
         with engine.begin() as conn:
             action_id = conn.execute(insert(actions).values(

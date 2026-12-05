@@ -7,15 +7,16 @@ services:
     container_name: pixsift-db
     restart: unless-stopped
     environment:
-      POSTGRES_USER: pixsift
-      POSTGRES_PASSWORD: pixsift
-      POSTGRES_DB: pixsift
+      # Values come from .env in this folder (see .env.example)
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
     ports:
       - "127.0.0.1:5433:5432"
     volumes:
       - pixsift_pg:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U pixsift"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER}"]
       interval: 5s
       retries: 10
 volumes:

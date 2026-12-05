@@ -9,8 +9,11 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="pixsift", description="Find duplicate photos and quarantine them safely.")
     sub = parser.add_subparsers(dest="command", required=True)
-    p_scan = sub.add_parser("scan", help="scan a photos folder (read-only) for exact duplicates")
+    p_scan = sub.add_parser("scan", help="scan a photos folder (read-only) for exact and "
+                                         "near duplicates")
     p_scan.add_argument("folder", help=r'any folder on any drive, e.g. "D:\Photos"')
+    p_scan.add_argument("--no-exact", action="store_true", help="skip the SHA-256 exact check")
+    p_scan.add_argument("--no-near", action="store_true", help="skip the pHash near check")
     sub.add_parser("ui", help="open the review app in your browser")
     p_rep = sub.add_parser("report", help="print the numbers for a scan")
     p_rep.add_argument("--scan-id", type=int, help="default: latest scan")
@@ -52,7 +55,11 @@ def main(argv=None) -> int:
             line = f"{phase}: {done:,}/{total:,}" if total else f"{phase}..."
             print("\r" + line, end="", flush=True)
 
-        scan_id = run_scan(args.folder, progress=show, engine=engine)
+        if args.no_exact and args.no_near:
+            print("Nothing to do: --no-exact and --no-near switch off both checks.")
+            return 1
+        scan_id = run_scan(args.folder, progress=show, engine=engine,
+                           exact=not args.no_exact, near=not args.no_near)
         print()
         print(format_report(scan_report(engine, scan_id)))
         return 0

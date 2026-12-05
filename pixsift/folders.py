@@ -1,7 +1,8 @@
-"""Windows-style folder grid for the "Choose folders" popup (Streamlit components v2).
+"""Windows-style folder grid (Streamlit components v2), used in two places:
 
-Click a folder to select it (Ctrl/Shift-click for several), double-click to open it.
-The action bar marks the selected folders "Delete from here" or "Keep here".
+- "Choose folders" popup (Review): click to select (Ctrl/Shift-click for several),
+  double-click to open; the action bar marks folders "Delete from here" or "Keep here".
+- Scan page folder browser (data.browse = true): no action bar, one click opens a folder.
 Text is set with textContent, never innerHTML, because folder names come from the user's disk.
 """
 import streamlit as st
@@ -87,17 +88,19 @@ export default function (component) {
   });
   root.appendChild(nav);
 
-  // Action bar for the selected folders
-  const act = el('div', 'bar');
+  // Action bar for the selected folders (not in browse mode)
   const info = el('span', 'count', 'Select folders, then mark them.');
   const mark = (choice) => () => setTriggerValue('mark', { paths: [...selected], choice });
-  const actions = [button('btn dump', '🗑 Delete from here', mark('dump')),
-                   button('btn keep', '★ Keep here', mark('keep')),
-                   button('btn', 'Clear mark', mark(''))];
-  act.append(...actions, el('span', 'sep'), info);
-  root.appendChild(act);
-  root.appendChild(el('p', 'hint',
-    'Click to select, Ctrl/Shift-click for several, double-click to open.'));
+  const actions = data.browse ? [] : [button('btn dump', '🗑 Delete from here', mark('dump')),
+                                      button('btn keep', '★ Keep here', mark('keep')),
+                                      button('btn', 'Clear mark', mark(''))];
+  if (!data.browse) {
+    const act = el('div', 'bar');
+    act.append(...actions, el('span', 'sep'), info);
+    root.appendChild(act);
+  }
+  root.appendChild(el('p', 'hint', data.hint
+    || 'Click to select, Ctrl/Shift-click for several, double-click to open.'));
 
   const grid = el('div', 'grid');
   root.appendChild(grid);
@@ -121,8 +124,10 @@ export default function (component) {
       t.appendChild(b);
     }
     t.appendChild(el('div', 'name', f.name));
-    t.appendChild(el('div', 'count', f.count.toLocaleString() + ' duplicates'));
-    t.onclick = (e) => {
+    if (f.count != null) {
+      t.appendChild(el('div', 'count', f.count.toLocaleString() + ' duplicates'));
+    }
+    t.onclick = data.browse ? () => setTriggerValue('open', f.path) : (e) => {
       if (e.shiftKey && last >= 0) {
         const [a, b] = [Math.min(last, i), Math.max(last, i)];
         for (let k = a; k <= b; k++) selected.add(folders[k].path);
@@ -135,11 +140,13 @@ export default function (component) {
     t.ondblclick = () => setTriggerValue('open', f.path);
     t.onkeydown = (e) => {
       if (e.key === 'Enter') setTriggerValue('open', f.path);
-      if (e.key === ' ') { e.preventDefault(); t.onclick({ ctrlKey: true }); }
+      if (e.key === ' ' && !data.browse) { e.preventDefault(); t.onclick({ ctrlKey: true }); }
     };
     tiles.push(t); grid.appendChild(t);
   });
-  if (!folders.length) grid.appendChild(el('div', 'empty', 'No sub-folders with duplicates here.'));
+  if (!folders.length) {
+    grid.appendChild(el('div', 'empty', data.empty || 'No sub-folders with duplicates here.'));
+  }
   refresh();
 }
 """
@@ -147,9 +154,10 @@ export default function (component) {
 _explorer = st.components.v2.component("pixsift_folders", css=CSS, js=JS)
 
 
-def folder_explorer(data: dict, key: str, on_open, on_mark):
+def folder_explorer(data: dict, key: str, on_open, on_mark=None):
     """data: {crumbs: [{name, path}], up: path or None, folders: [{path, name, count, own,
-    inherited}]}. on_open(path) / on_mark({paths, choice}) run before the next rerun."""
+    inherited}], browse, hint, empty}. on_open(path) / on_mark({paths, choice}) run before
+    the next rerun. With browse=True there is no marking: one click opens a folder."""
     def fire(name, handler):
         value = getattr(st.session_state[key], name, None)
         if value is not None:
@@ -157,4 +165,4 @@ def folder_explorer(data: dict, key: str, on_open, on_mark):
 
     return _explorer(data=data, key=key,
                      on_open_change=lambda: fire("open", on_open),
-                     on_mark_change=lambda: fire("mark", on_mark))
+                     on_mark_change=lambda: fire("mark", on_mark) if on_mark else None)

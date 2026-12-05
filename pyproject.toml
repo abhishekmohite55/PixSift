@@ -12,6 +12,9 @@ dependencies = [
     "alembic>=1.13",
     "pillow>=10.0",
     "pillow-heif>=0.16",
+    "imagehash>=4.3",
+    "pyyaml>=6.0",
+    "python-dotenv>=1.0",
     "streamlit>=1.35",
     "psycopg[binary]>=3.1",
 ]
