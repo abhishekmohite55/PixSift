@@ -39,7 +39,8 @@ PixSift has two parts that run side by side on your PC:
 | File | Job |
 |---|---|
 | `pixsift/cli.py` | The `pixsift` command: `scan`, `ui`, `report`, `db-check` |
-| `pixsift/ui.py` | The web app (Streamlit): Scan, Review, Quarantine & restore, Report tabs |
+| `pixsift/ui.py` | The web app (Streamlit): Scan, Review, Quarantine & restore, Report steps |
+| `pixsift/tiles.py` | Clickable image tiles on the Review page |
 | `pixsift/scan.py` | Stage 1 scan: list files, size filter, SHA-256, image facts, duplicate groups |
 | `pixsift/progress.py` | Live scan progress per folder (the cards) and the Stop switch |
 | `pixsift/drives.py` | Drive list, folder list, breadcrumb path, image count per folder |
@@ -151,7 +152,7 @@ Expected: no output. If it says `already exists`, that is fine.
 pytest -q
 ```
 
-Expected: `27 passed`. If Docker is not running, the 4 database tests show as `skipped`.
+Expected: `28 passed`. If Docker is not running, the 4 database tests show as `skipped`.
 
 ---
 
@@ -248,9 +249,22 @@ Run it from `F:\PixSift`, so Streamlit finds the theme in `.streamlit\config.tom
 
 ### Review duplicates tab
 
-Groups with the biggest saving come first. ⭐ marks the suggested keeper (highest resolution,
-then largest file, then oldest date). Change the choice under *Keep which copy?*, then press
-**Quarantine the other N copies**.
+When a scan finishes, the app opens this page by itself and shows a "Scan complete" banner.
+(The tabs are a step switcher at the top, so the app can change page for you.)
+
+- The top line shows the number of duplicate groups, images, extra copies and space to free.
+- **Groups per page**: 10, 25, 50 or 100 (default 25). Move with **◀ Previous**, the
+  **Page x of y** list, or **Next ▶** (top and bottom of the page).
+- Groups with the biggest saving come first. ★ marks the suggested keeper (highest
+  resolution, then largest file, then oldest date).
+- **Click an image** (or its box) to mark it for quarantine: red border, ✓ and
+  "Will be quarantined". Click again to undo. The selection is kept when you change pages.
+- **Select suggested extras on this page** marks every copy except the ★ keeper.
+  **Clear selection** unmarks everything.
+- **Quarantine selected (N)** (top and bottom) asks you to confirm, moves the files, and keeps
+  you on the same page so you can carry on. A group where every copy is selected is skipped:
+  PixSift always keeps one copy.
+- Quarantined images show greyed out with a **Restore** button.
 
 ### Quarantine & restore tab
 

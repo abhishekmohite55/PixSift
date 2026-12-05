@@ -20,7 +20,9 @@ HASH_CHUNK_BYTES = 1024 * 1024
 WORKERS = int(os.environ.get("PIXSIFT_WORKERS", "4"))
 
 THUMBNAIL_PX = 320
-GROUPS_PER_PAGE = 10
+GROUPS_PER_PAGE_OPTIONS = (10, 25, 50, 100)  # review page: choices in 'Groups per page'
+GROUPS_PER_PAGE = 25  # default choice
+TILE_PX = 130  # width of one image tile on the review page
 
 DB_CONNECT_TIMEOUT = 5  # seconds
 
