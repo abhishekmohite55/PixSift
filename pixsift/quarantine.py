@@ -61,6 +61,18 @@ def _check_unchanged(row) -> None:
         raise QuarantineError(f"file changed since the scan, re-scan first: {row.path}")
 
 
+def _check_before_move(kind: str, row, keeper_hash: str) -> str:
+    """Refuse a file that changed since the scan; in exact groups it must also still match
+    the keeper byte for byte. Returns the file's SHA-256 for the manifest."""
+    if kind == "near":
+        _check_unchanged(row)
+        return _file_hash(row)
+    moved_hash = _file_hash(row)
+    if moved_hash != keeper_hash:  # never lose the last copy of an image
+        raise QuarantineError(f"not an exact copy of the keeper: {row.path}")
+    return moved_hash
+
+
 def quarantine_group(engine, group_id: int, keeper_file_id: int, file_ids: list[int]) -> list[int]:
     """Quarantine file_ids from a group, keeping keeper_file_id. Returns new action ids.
 
@@ -95,13 +107,7 @@ def quarantine_group(engine, group_id: int, keeper_file_id: int, file_ids: list[
         row = by_id[fid]
         if row.status == "quarantined":
             continue
-        if kind == "near":
-            _check_unchanged(row)
-            moved_hash = _file_hash(row)
-        else:
-            moved_hash = _file_hash(row)
-            if moved_hash != keeper_hash:  # never lose the last copy of an image
-                raise QuarantineError(f"not an exact copy of the keeper: {row.path}")
+        moved_hash = _check_before_move(kind, row, keeper_hash)
         target = quarantine_target(root, row.path)
         if os.path.exists(target):
             raise QuarantineError(f"target already exists, not overwriting: {target}")

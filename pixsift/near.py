@@ -52,14 +52,21 @@ def near_pairs(hashes: dict[int, int], max_distance: int) -> dict[tuple[int, int
     """
     found: dict[tuple[int, int], int] = {}
     for ids in _candidate_buckets(hashes, max_distance + 1):
-        for i, a in enumerate(ids):
-            for b in ids[i + 1:]:
-                pair = (a, b) if a < b else (b, a)
-                if pair not in found:
-                    d = hamming(hashes[a], hashes[b])
-                    if d <= max_distance:
-                        found[pair] = d
+        _compare_bucket(ids, hashes, max_distance, found)
     return found
+
+
+def _compare_bucket(ids: list[int], hashes: dict[int, int], max_distance: int,
+                    found: dict[tuple[int, int], int]) -> None:
+    """Add every pair in one bucket within max_distance to found (pair -> distance)."""
+    for i, a in enumerate(ids):
+        for b in ids[i + 1:]:
+            pair = (min(a, b), max(a, b))
+            if pair in found:
+                continue
+            d = hamming(hashes[a], hashes[b])
+            if d <= max_distance:
+                found[pair] = d
 
 
 def join_pairs(pairs: Iterable[tuple[int, int]]) -> list[list[int]]:
@@ -93,25 +100,34 @@ def sample_pairs(hashes: dict[int, int], n: int, max_distance: int,
     picking samples). Big buckets are cut to a random 200 keys to stay fast.
     """
     rng = random.Random(seed)
-    by_distance: dict[int, set] = defaultdict(set)
-    for ids in _candidate_buckets(hashes, 4):
-        if len(ids) > 200:
-            ids = rng.sample(ids, 200)
-        for i, a in enumerate(ids):
-            for b in ids[i + 1:]:
-                d = hamming(hashes[a], hashes[b])
-                if d <= max_distance:
-                    by_distance[d].add((min(a, b), max(a, b)))
-    pools = {d: sorted(p) for d, p in by_distance.items()}
+    pools = _pairs_by_distance(hashes, max_distance, rng)
     for pool in pools.values():
         rng.shuffle(pool)
+    return sorted(_round_robin(pools, n), key=lambda p: p[2])
+
+
+def _pairs_by_distance(hashes: dict[int, int], max_distance: int,
+                       rng: random.Random) -> dict[int, list[tuple[int, int]]]:
+    """Pairs found through 4 pieces of 16 bits, grouped by distance (sorted, so repeatable)."""
+    found: dict[tuple[int, int], int] = {}
+    for ids in _candidate_buckets(hashes, 4):
+        _compare_bucket(rng.sample(ids, 200) if len(ids) > 200 else ids, hashes, max_distance,
+                        found)
+    by_distance: dict[int, list[tuple[int, int]]] = defaultdict(list)
+    for pair, d in sorted(found.items()):
+        by_distance[d].append(pair)
+    return by_distance
+
+
+def _round_robin(pools: dict[int, list[tuple[int, int]]], n: int) -> list[tuple[int, int, int]]:
+    """Take one pair per distance per turn until n pairs are picked or the pools run out."""
     picked: list[tuple[int, int, int]] = []
     while len(picked) < n and any(pools.values()):
-        for d in sorted(pools):  # round robin: one pair per distance per turn
+        for d in sorted(pools):
             if pools[d] and len(picked) < n:
                 a, b = pools[d].pop()
                 picked.append((a, b, d))
-    return sorted(picked, key=lambda p: p[2])
+    return picked
 
 
 def threshold_table(labels: Iterable[tuple[int, bool]], max_distance: int) -> list[dict]:
