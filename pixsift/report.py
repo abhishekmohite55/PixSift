@@ -24,6 +24,9 @@ def scan_report(engine, scan_id: int) -> dict:
             .group_by(files.c.status)
         ).all())
     seen = s.files_seen or 0
+    skipped = None  # stays None when the exact (SHA-256) check was switched off for this scan
+    if s.seconds_hash is not None:
+        skipped = round(1 - (s.files_hashed or 0) / seen, 3) if seen else 0
     return {
         "scan_id": s.id,
         "root": s.root,
@@ -36,9 +39,7 @@ def scan_report(engine, scan_id: int) -> dict:
         "gb_reclaimable_near": round(by_kind.get("near", (0, 0))[1] / GB, 3),
         "gb_reclaimable": round(sum(b for _, b in by_kind.values()) / GB, 3),
         "files_hashed": s.files_hashed,
-        # None when the exact (SHA-256) check was switched off for this scan
-        "share_skipped_by_size_filter": (round(1 - (s.files_hashed or 0) / seen, 3) if seen else 0)
-        if s.seconds_hash is not None else None,
+        "share_skipped_by_size_filter": skipped,
         "unreadable": status_counts.get("unreadable", 0),
         "quarantined": status_counts.get("quarantined", 0),
         "seconds": {

@@ -107,7 +107,7 @@ def mb(n: int) -> str:
 @st.cache_data(max_entries=500, show_spinner=False)
 def thumbnail(path: str, mtime: float) -> bytes | None:
     """Small JPEG for a tile. Made once, then kept in config.THUMBS_DIR across restarts."""
-    name = hashlib.sha1(f"{path}|{mtime}|{config.THUMBNAIL_PX}".encode()).hexdigest()
+    name = hashlib.sha256(f"{path}|{mtime}|{config.THUMBNAIL_PX}".encode()).hexdigest()
     cached = config.THUMBS_DIR / f"{name}.jpg"
     try:
         return cached.read_bytes()
