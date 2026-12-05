@@ -1,0 +1,44 @@
+"""Report step: the numbers for one scan."""
+import streamlit as st
+from sqlalchemy import select
+
+from pixsift import config
+from pixsift.db import files
+from pixsift.near import threshold_table
+from pixsift.report import scan_report
+from pixsift.ui.common import get_engine, load_labels, pick_scan
+
+
+def show():
+    scan_id = pick_scan("Scan", "report_scan")
+    if scan_id:
+        r = scan_report(get_engine(), scan_id)
+        c = st.columns(5)
+        c[0].metric("Images", f"{r['images']:,}", border=True)
+        c[1].metric("Scanned", f"{r['gb_scanned']} GB", border=True)
+        c[2].metric("Exact groups", f"{r['exact_groups']:,}", border=True,
+                    help=f"{r['gb_reclaimable_exact']} GB reclaimable")
+        c[3].metric("Near groups", f"{r['near_groups']:,}", border=True,
+                    help=f"{r['gb_reclaimable_near']} GB reclaimable")
+        c[4].metric("Reclaimable", f"{r['gb_reclaimable']} GB", border=True)
+        labels = load_labels(scan_id)
+        if labels:
+            row = threshold_table(labels.values(), config.NEAR_MAX_DISTANCE)[-1]
+            st.write(f"pHash precision at distance <= {config.NEAR_MAX_DISTANCE}: "
+                     f"{row['precision'] if row['precision'] is not None else 'n/a'} "
+                     f"({row['same']} same, {row['different']} different, "
+                     f"from {len(labels)} labelled pairs).")
+        skipped = r["share_skipped_by_size_filter"]
+        st.write((f"Size filter skipped {skipped:.1%} of files "
+                  f"(only {r['files_hashed']:,} needed hashing). " if skipped is not None
+                  else "Exact check (SHA-256) was off for this scan. ")
+                 + f"Unreadable: {r['unreadable']:,}. Quarantined: {r['quarantined']:,}.")
+        st.markdown("**Seconds per step**")
+        st.dataframe([{"Step": k, "Seconds": str(v)} for k, v in r["seconds"].items()],
+                     hide_index=True)
+        with get_engine().connect() as conn:
+            bad = conn.execute(select(files.c.path, files.c.error).where(
+                files.c.scan_id == scan_id, files.c.status == "unreadable")).all()
+        if bad:
+            st.subheader("Unreadable files (listed, never skipped silently)")
+            st.dataframe([dict(path=b.path, error=b.error) for b in bad], width="stretch")

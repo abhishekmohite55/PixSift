@@ -20,7 +20,7 @@ PixSift has two parts that run side by side on your PC:
  ┌──────────────────────────────┐        ┌─────────────────────────────────────┐
  │ PixSift app (Python, on your │  SQL   │ Database: PostgreSQL 17 + pgvector  │
  │ PC, inside .venv)            │ ─────▶ │ in Docker, container "pixsift-db"   │
- │  - Streamlit web UI (ui.py)  │ :5433  │ data kept in volume                 │
+ │  - Streamlit web UI (ui/)    │ :5433  │ data kept in volume                 │
  │  - CLI  (pixsift ...)        │        │ "pixsift_pixsift_pg"                │
  └──────────────┬───────────────┘        └─────────────────────────────────────┘
                 │ reads (scan) / renames (quarantine)
@@ -39,9 +39,14 @@ PixSift has two parts that run side by side on your PC:
 | File | Job |
 |---|---|
 | `pixsift/cli.py` | The `pixsift` command: `scan`, `ui`, `report`, `db-check` |
-| `pixsift/ui.py` | The web app (Streamlit): Scan, Review, Quarantine & restore, Tune near, Report steps |
+| `pixsift/ui/app.py` | The web app (Streamlit): page setup, step pills, sends each step to its page file |
+| `pixsift/ui/scan_page.py`, `review_page.py`, `restore_page.py`, `tune_page.py`, `report_page.py` | One file per step: Scan, Review duplicates, Quarantine & restore, Tune near, Report |
+| `pixsift/ui/common.py` | Helpers every page uses: database engine, thumbnails, scans, labels |
+| `pixsift/ui/style.py` | The app's CSS (one colour ramp and one accent) |
 | `pixsift/tiles.py` | Clickable image tiles on the Review page |
-| `pixsift/scan.py` | The scan: list files, size filter, SHA-256, image facts, pHash, exact and near groups |
+| `pixsift/scan.py` | The scan pipeline: list files, size filter, then hash, facts and pHash steps, exact and near groups |
+| `pixsift/imagefacts.py` | Reads one file: is it an image, SHA-256, width/height/EXIF date, pHash |
+| `pixsift/store.py` | Saves a finished scan: the scan row, its files and its groups |
 | `pixsift/near.py` | Near duplicates: pHash distance, matching pairs, grouping, pair sampling and the threshold table |
 | `pixsift/progress.py` | Live scan progress per folder (the cards) and the Stop switch |
 | `pixsift/drives.py` | Drive list, folder list, breadcrumb path, image count per folder |
@@ -229,7 +234,7 @@ and your browser opens that page. To stop the app, press **Ctrl+C** in that Powe
 `pixsift ui` is a short way of running Streamlit from the project folder. The same thing by hand:
 
 ```powershell
-streamlit run pixsift\ui.py
+streamlit run pixsift\ui\app.py
 ```
 
 Run it from `F:\PixSift`, so Streamlit finds the theme in `.streamlit\config.toml`.
