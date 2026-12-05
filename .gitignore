@@ -17,4 +17,9 @@ handoff/
 
 # Owner's dump-folder ticks (local paths)
 dump_folders.json
+
+# Secrets (owner, 5 Dec 2026): only .env.example is pushed
+.env
 ui_state.json
+labelled_pairs.json
+.thumbs/

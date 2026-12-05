@@ -1,0 +1,42 @@
+# PixSift settings. Secrets (database URL, password) live in .env, not here.
+# Edit a value, then restart the app (pixsift ui) or re-run the command.
+
+scan:
+  image_extensions: [.jpg, .jpeg, .png, .webp, .heic, .bmp, .gif]
+  hash_chunk_bytes: 1048576 # bytes read at a time while hashing (1 MB)
+  exact_default: true # Scan page switch "Exact duplicates (SHA-256)" starts on
+  near_default: true # Scan page switch "Near duplicates (pHash)" starts on
+  workers: 8 # files processed at once; 1-2 for a slow USB hard disk, 8 on an SSD
+
+quarantine:
+  dir_name: _pixsift_quarantine # created inside the scanned folder (same drive); skipped by the scan
+  manifest_name: manifest.jsonl # log of every move and restore, inside the quarantine folder
+
+near:
+  max_distance: 6 # pHash bits (of 64) two images may differ in and still be near copies
+  phash_decode_px: 256 # JPEGs are decoded at about this size for pHash (much faster)
+  tune_pairs: 100 # pairs to label on the Tune near page
+  tune_max_distance: 12 # pairs are sampled from distances 0..this
+
+review:
+  thumbnail_px: 260             # tile thumbnails (about 2x tile_px, sharp on high-DPI screens)
+  preview_px: 1600              # longest side of the image in the Preview dialog
+  groups_per_page_options: [10, 25, 50, 100]
+  groups_per_page: 25 # default choice
+  tile_px: 130 # width of one image tile on the Review page
+
+live_scan:
+  refresh_seconds: 1.0 # how often the live scan view updates
+  max_folder_cards: 24 # folder cards shown at once
+  max_browser_folders: 300 # sub-folders listed at once in the folder browser
+
+database:
+  connect_timeout: 5 # seconds before "cannot reach the database"
+  docker_container: pixsift-db # names from docker-compose.yml, shown in "Where are the hashes?"
+  docker_volume: pixsift_pixsift_pg # compose prefixes the folder name: <folder>_pixsift_pg
+
+files: # local files in the project folder (git-ignored)
+  dump_folders: dump_folders.json # Keep here / Delete from here marks, per scanned folder
+  ui_state: ui_state.json # selected images per scan
+  labels: labelled_pairs.json # Same / Different labels from Tune near, per scan
+  thumbs_dir: .thumbs         # tile thumbnails, made once (safe to delete)

@@ -1,5 +1,6 @@
 """PixSift review app (Streamlit). Start with: pixsift ui"""
 import base64
+import hashlib
 import html
 import io
 import json
@@ -7,7 +8,7 @@ import os
 
 import streamlit as st
 from PIL import Image, ImageOps
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from pixsift import config
 from pixsift.db import actions, files, group_members, groups, init_db, scans
@@ -30,6 +31,7 @@ from pixsift.keeper import (
     plan_quarantine,
     subfolder_counts,
 )
+from pixsift.near import from_bits, max_distance, sample_pairs, threshold_table
 from pixsift.progress import PHASE_LABELS, FolderCard, fraction, relative_inside
 from pixsift.quarantine import QuarantineError, quarantine_group, restore
 from pixsift.report import latest_scan_id, scan_report, storage_info
@@ -59,8 +61,10 @@ st.html("""<style>
 .ps-status::before {content:"";display:inline-block;width:8px;height:8px;border-radius:50%;
   margin-right:8px;background:var(--ps-line);vertical-align:1px}
 .ps-status.Hashing::before,.ps-status.Reading::before,.ps-status.Listing::before,
+.ps-status.Fingerprinting::before,
 .ps-status.Saving::before {background:var(--ps-accent)}
-.ps-status.Done::before,.ps-status.Hashed::before {background:var(--ps-good)}
+.ps-status.Done::before,.ps-status.Hashed::before,
+.ps-status.Read::before {background:var(--ps-good)}
 .ps-status.Stopped::before {background:var(--ps-bad)}
 .ps-big {font-size:24px;font-weight:500;margin:8px 0 4px;font-variant-numeric:tabular-nums}
 .ps-big small {font-size:13px;color:var(--ps-muted);font-weight:400}
@@ -74,7 +78,6 @@ st.html("""<style>
 .ps-fact .ps-label {margin:0}
 .ps-fact b {display:block;font-size:17px;font-weight:500;word-break:break-all;
   font-variant-numeric:tabular-nums}
-.st-key-folder_list button {justify-content:flex-start}
 .st-key-sel_bar {position:sticky;top:48px;z-index:5;background:var(--ps-bg);padding:8px 0}
 [data-testid="stMainBlockContainer"] {padding-top:24px}
 [data-testid^="stBaseButton"] {min-height:32px;padding:4px 12px;font-size:14px}
@@ -103,8 +106,27 @@ def mb(n: int) -> str:
 
 @st.cache_data(max_entries=500, show_spinner=False)
 def thumbnail(path: str, mtime: float) -> bytes | None:
+    """Small JPEG for a tile. Made once, then kept in config.THUMBS_DIR across restarts."""
+    name = hashlib.sha1(f"{path}|{mtime}|{config.THUMBNAIL_PX}".encode()).hexdigest()
+    cached = config.THUMBS_DIR / f"{name}.jpg"
+    try:
+        return cached.read_bytes()
+    except OSError:
+        pass
+    raw = make_thumbnail(path)
+    if raw:
+        try:
+            config.THUMBS_DIR.mkdir(exist_ok=True)
+            cached.write_bytes(raw)
+        except OSError:
+            pass  # the disk cache is only a speed-up
+    return raw
+
+
+def make_thumbnail(path: str) -> bytes | None:
     try:
         with Image.open(path) as img:
+            img.draft("RGB", (config.THUMBNAIL_PX, config.THUMBNAIL_PX))  # JPEG: decode small
             img = ImageOps.exif_transpose(img)
             img.thumbnail((config.THUMBNAIL_PX, config.THUMBNAIL_PX))
             buf = io.BytesIO()
@@ -152,7 +174,8 @@ def on_network_path():
 
 def start_scan(folder: str):
     ss.root = folder
-    ss.scan_job = start_background_scan(folder, engine)
+    ss.scan_job = start_background_scan(folder, engine, exact=ss.check_exact,
+                                        near=ss.check_near)
     ss.live_polling = True
     ss.card_root = folder
 
@@ -177,7 +200,15 @@ def all_scans():
         return conn.execute(select(scans).order_by(scans.c.id.desc())).all()
 
 
-def load_groups(scan_id: int):
+def data_version() -> tuple:
+    """Changes whenever a file is quarantined or restored (from the app or the CLI)."""
+    with engine.connect() as conn:
+        return tuple(conn.execute(select(func.count(), func.count(actions.c.undone_at))
+                                  .select_from(actions)).one())
+
+
+@st.cache_data(max_entries=4, show_spinner=False)
+def load_groups(scan_id: int, version: tuple):
     with engine.connect() as conn:
         g_rows = conn.execute(select(groups).where(groups.c.scan_id == scan_id)
                               .order_by(groups.c.reclaimable_bytes.desc(), groups.c.id)).all()
@@ -305,32 +336,25 @@ def folder_browser():
         st.button("Refresh", icon=":material/refresh:", type="tertiary",
                   on_click=drive_labels.clear)
 
-    st.html('<div class="ps-label">Path (click a part to go back)</div>')
-    with st.container(horizontal=True, gap="xxsmall"):
-        for i, (label, path) in enumerate(path_crumbs(ss.browse)):
-            st.button(md_text(label), key=f"crumb_{i}", type="tertiary", on_click=go_to,
-                      args=(path,))
-
     subs = list_subfolders(ss.browse)
-    st.text_input("Filter folders", key="folder_filter", placeholder="Type part of a name",
-                  label_visibility="collapsed")
+    st.text_input("Filter folders", key="folder_filter", placeholder="Filter folders: type part "
+                  "of a name", label_visibility="collapsed")
     needle = (ss.get("folder_filter") or "").lower()
     shown = [s for s in subs if needle in s.lower()]
-    with st.container(height=330, border=True, key="folder_list"):
-        if parent_folder(ss.browse) != ss.browse:
-            st.button("..  (up one level)", key="up", icon=":material/arrow_upward:",
-                      type="tertiary", width="stretch",
-                      on_click=go_to, args=(parent_folder(ss.browse),))
-        for i, name in enumerate(shown[:config.MAX_BROWSER_FOLDERS]):
-            st.button(md_text(name), key=f"sub_{i}", icon=":material/folder:", type="tertiary",
-                      width="stretch", on_click=go_to, args=(os.path.join(ss.browse, name),))
-        if not subs:
-            st.caption("No sub-folders here.")
-        elif not shown:
-            st.caption("No folder matches the filter.")
-        elif len(shown) > config.MAX_BROWSER_FOLDERS:
-            st.caption(f"Showing {config.MAX_BROWSER_FOLDERS} of {len(shown):,}. "
-                       "Type in the filter to find the rest.")
+    up = parent_folder(ss.browse)
+    folder_explorer({
+        "browse": True,
+        "crumbs": [{"name": label, "path": path} for label, path in path_crumbs(ss.browse)],
+        "up": up if up != ss.browse else None,
+        "folders": [{"path": os.path.join(ss.browse, name), "name": name, "count": None,
+                     "own": "", "inherited": ""}
+                    for name in shown[:config.MAX_BROWSER_FOLDERS]],
+        "hint": "Click a folder to open it. Click a part of the path to go back.",
+        "empty": "No folder matches the filter." if subs else "No sub-folders here.",
+    }, key="scan_explorer", on_open=go_to)
+    if len(shown) > config.MAX_BROWSER_FOLDERS:
+        st.caption(f"Showing {config.MAX_BROWSER_FOLDERS} of {len(shown):,}. "
+                   "Type in the filter to find the rest.")
 
     with st.expander("Network share (NAS)"):
         st.text_input("Network folder", key="network_path", on_change=on_network_path,
@@ -351,14 +375,27 @@ def scan_panel(subs: list[str]):
         c2.metric("Sub-folders", f"{len(subs):,}")
         st.caption("All sub-folders are included. The scan only reads files; "
                    "nothing in this folder is changed.")
+        ss.setdefault("check_exact", config.EXACT_DEFAULT)
+        ss.setdefault("check_near", config.NEAR_DEFAULT)
+        st.toggle("Exact duplicates (SHA-256)", key="check_exact",
+                  help="Byte-for-byte copies. Hashes only files that share a size.")
+        st.toggle("Near duplicates (pHash)", key="check_near",
+                  help="Same photo resized, re-compressed or lightly edited. Reads every image, "
+                       "so it takes longer.")
+        none_on = not (ss.check_exact or ss.check_near)
+        if none_on:
+            st.caption("Switch on at least one check.")
         st.button("Scan this folder", type="primary", icon=":material/play_arrow:",
-                  width="stretch", on_click=start_scan, args=(ss.browse,))
+                  width="stretch", on_click=start_scan, args=(ss.browse,), disabled=none_on)
 
 
-def card_html(card: FolderCard) -> str:
+def card_html(card: FolderCard, steps: dict) -> str:
     c = card.count
 
-    def bar(label: str, done: int, total: int) -> str:
+    def bar(label: str, done: int, total: int, step: str = "") -> str:
+        if not steps.get(step, True):
+            return (f'<div class="ps-row"><span>{label}</span><span>off</span></div>'
+                    '<div class="ps-bar"></div>')
         if not total:
             return (f'<div class="ps-row"><span>{label}</span><span>none needed</span></div>'
                     '<div class="ps-bar"></div>')
@@ -373,8 +410,9 @@ def card_html(card: FolderCard) -> str:
             f'<span class="ps-name">{html.escape(card.name)}</span>'
             f'<span class="ps-status {card.status}">{card.status}</span></div>'
             f'<div class="ps-big">{c.images:,} <small>images</small></div>'
-            f'{bar("Hashing (same-size files)", c.hash_done, c.hash_total)}'
-            f'{bar("Image size and date", c.facts_done, c.facts_total)}</div>')
+            f'{bar("Hashing (same-size files)", c.hash_done, c.hash_total, "hash")}'
+            f'{bar("Image size and date", c.facts_done, c.facts_total)}'
+            f'{bar("pHash fingerprint", c.phash_done, c.phash_total, "phash")}</div>')
 
 
 def live_scan_view():
@@ -392,6 +430,9 @@ def live_scan_view():
     elif job.phase == "facts":
         frac = fraction(totals.facts_done, totals.facts_total)
         text = f"{phase}: {totals.facts_done:,} / {totals.facts_total:,}"
+    elif job.phase == "phash":
+        frac = fraction(totals.phash_done, totals.phash_total)
+        text = f"{phase}: {totals.phash_done:,} / {totals.phash_total:,}"
     else:
         frac, text = 1.0, phase
     if job.state == "done":
@@ -406,7 +447,8 @@ def live_scan_view():
     if job.state == "done":
         r = scan_report(engine, job.scan_id)
         st.success(f"Scan #{job.scan_id} done in {job.elapsed():,.0f} s: {r['images']:,} images, "
-                   f"{r['exact_groups']:,} duplicate groups, {r['gb_reclaimable']} GB "
+                   f"{r['exact_groups']:,} exact + {r['near_groups']:,} near groups, "
+                   f"{r['gb_reclaimable']} GB "
                    "reclaimable. Open the **Review duplicates** tab.")
     elif job.state == "stopped":
         st.info("Scan stopped. Nothing was saved and no file was changed.")
@@ -424,6 +466,8 @@ def live_scan_view():
         <b>{totals.hash_done:,} / {totals.hash_total:,}</b></div>
       <div class="ps-fact"><span class="ps-label">Size and date read</span>
         <b>{totals.facts_done:,} / {totals.facts_total:,}</b></div>
+      <div class="ps-fact"><span class="ps-label">pHash done</span>
+        <b>{totals.phash_done:,} / {totals.phash_total:,}</b></div>
       <div class="ps-fact"><span class="ps-label">Time</span><b>{job.elapsed():,.0f} s</b></div>
     </div>""")
 
@@ -450,7 +494,7 @@ def live_scan_view():
     cols = st.columns(3)
     for i, card in enumerate(shown[:config.MAX_FOLDER_CARDS]):
         with cols[i % 3]:
-            st.html(card_html(card))
+            st.html(card_html(card, job.steps))
             if card.has_children:
                 st.button("Open", key=f"open_{i}", icon=":material/chevron_right:",
                           type="tertiary", on_click=lambda p=card.path: ss.update(card_root=p))
@@ -464,7 +508,7 @@ def live_scan_view():
             r = scan_report(engine, job.scan_id)
             ss.pending = {"page": REVIEW, "review_scan": job.scan_id, "page_no": 1}
             ss.flash = ("success", f"Scan #{job.scan_id} complete: {r['images']:,} images, "
-                        f"{r['exact_groups']:,} duplicate groups, "
+                        f"{r['exact_groups']:,} exact + {r['near_groups']:,} near groups, "
                         f"{r['gb_reclaimable']} GB reclaimable.")
         st.rerun(scope="app")
 
@@ -516,7 +560,9 @@ def storage_panel():
 
 
 # ---------------------------------------------------------------- review page pieces
-SCAN, REVIEW, RESTORE, REPORT = "Scan", "Review duplicates", "Quarantine & restore", "Report"
+SCAN, REVIEW, RESTORE, TUNE, REPORT = ("Scan", "Review duplicates", "Quarantine & restore",
+                                       "Tune near", "Report")
+KINDS = {"All": None, "Exact": "exact", "Near": "near"}  # Review filter: groups.kind
 
 
 def tile_data(m, suggested_id, quarantined_path):
@@ -607,7 +653,8 @@ def selection_bar(data, where: str, c1, c2, choices=None):
     c1.markdown(f"**{len(ss.selected):,} images selected** ({mb(total)}, all pages)")
     if c2.button(f"Quarantine selected ({len(ss.selected):,})", type="primary",
                  key=f"qsel_{where}", disabled=not ss.selected):
-        plan, blocked = plan_quarantine([(g.id, ms) for g, ms in data], ss.selected, choices)
+        plan, blocked = plan_quarantine([(g.id, ms, g.kind) for g, ms in data], ss.selected,
+                                        choices)
         planned = {i for _, _, ids in plan for i in ids}
         confirm_quarantine(plan, blocked, sum(live[i].size_bytes for i in planned),
                            {i: live[i].size_bytes for i in planned})
@@ -636,7 +683,7 @@ def save_selection(scan_id: int, selected: set[int]) -> None:
 def restore_from_address():
     """After a browser refresh, take step, scan, page and filters back from the page address."""
     q = st.query_params
-    if q.get("step") in (SCAN, REVIEW, RESTORE, REPORT):
+    if q.get("step") in (SCAN, REVIEW, RESTORE, TUNE, REPORT):
         ss.page = q["step"]
     for name, key in (("scan", "review_scan"), ("pageno", "page_no")):
         if q.get(name, "").isdigit():
@@ -645,6 +692,155 @@ def restore_from_address():
         ss.per_page = int(q["per"])
     if q.get("hide") in ("0", "1"):
         ss.hide_done = q["hide"] == "1"
+    if q.get("kind") in KINDS:
+        ss.kind_filter = q["kind"]
+
+
+# ---------------------------------------------------------------- tune page pieces
+@st.cache_data(show_spinner="Finding pairs to label…")
+def tune_pairs(scan_id: int):
+    """Sampled near pairs for one scan: (pairs, {file id: row}). One file per sha256, so
+    byte-for-byte copies are never offered for labelling."""
+    with engine.connect() as conn:
+        rows = conn.execute(select(files.c.id, files.c.path, files.c.sha256, files.c.phash,
+                                   files.c.width, files.c.height, files.c.size_bytes)
+                            .where(files.c.scan_id == scan_id, files.c.status == "ok",
+                                   files.c.phash.is_not(None))
+                            .order_by(files.c.id)).all()
+    seen, by_id = set(), {}
+    for r in rows:
+        if r.sha256 and r.sha256 in seen:
+            continue
+        seen.add(r.sha256)
+        by_id[r.id] = r
+    hashes = {i: from_bits(str(r.phash)) for i, r in by_id.items()}
+    pairs = sample_pairs(hashes, config.TUNE_PAIRS, config.TUNE_MAX_DISTANCE, seed=scan_id)
+    return pairs, by_id
+
+
+def load_labels(scan_id: int) -> dict[str, list]:
+    """Owner's labels for a scan: {"a-b": [distance, same]}, in the order they were given."""
+    try:
+        saved = json.loads(config.LABELS_FILE.read_text(encoding="utf-8"))
+        return saved.get(str(scan_id), {})
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def save_labels(scan_id: int, labels: dict[str, list]) -> None:
+    try:
+        saved = json.loads(config.LABELS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    saved[str(scan_id)] = labels
+    config.LABELS_FILE.write_text(json.dumps(saved, indent=1), encoding="utf-8")
+
+
+def pair_side(col, r):
+    try:
+        raw = thumbnail(r.path, os.path.getmtime(r.path))
+    except OSError:
+        raw = None
+    if raw:
+        col.image(raw, width="stretch")
+    else:
+        col.warning("Cannot show this image (moved or unreadable).")
+    col.caption(f"{r.width}×{r.height}, {mb(r.size_bytes)}")
+    col.html(f'<div class="ps-path">{html.escape(r.path)}</div>')
+
+
+def preview_image(path: str) -> bytes | None:
+    """Big JPEG for the preview dialog, fitted to config.PREVIEW_PX, photo turned upright."""
+    try:
+        with Image.open(path) as img:
+            img = ImageOps.exif_transpose(img)
+            img.thumbnail((config.PREVIEW_PX, config.PREVIEW_PX))
+            buf = io.BytesIO()
+            img.convert("RGB").save(buf, "JPEG", quality=90)
+            return buf.getvalue()
+    except Exception:
+        return None
+
+
+def preview_side(col, m, label: str, path: str):
+    raw = preview_image(path)
+    col.markdown(f"**{label}**")
+    if raw:
+        col.image(raw, width="stretch")
+    else:
+        col.warning("Cannot show this image (moved or unreadable).")
+    res = f"{m.width}×{m.height}" if m.width else "?"
+    date = m.taken_at or m.modified_at
+    col.caption(f"{res}, {mb(m.size_bytes)}, {date:%d %b %Y}")
+    col.html(f'<div class="ps-path">{html.escape(path)}</div>')
+
+
+@st.dialog("Preview", width="large")
+def preview_dialog(m, keeper, kind: str, q_path: str | None, keeper_q_path: str | None):
+    """One image large; in near groups side by side with the suggested keeper."""
+    if kind == "near" and keeper is not None and keeper.id != m.id:
+        left, right = st.columns(2, gap="medium")
+        preview_side(left, m, "This image", q_path or m.path)
+        preview_side(right, keeper, "Suggested keeper", keeper_q_path or keeper.path)
+    else:
+        preview_side(st, m, "Suggested keeper" if keeper and keeper.id == m.id else "This image",
+                     q_path or m.path)
+
+
+def show_preview(file_id):
+    ss.preview_id = int(file_id)
+
+
+@st.fragment
+def review_grid(data, every_kind, scan_id, choices, per_page, kind_name):
+    """Selection bar, groups and pager. A click here reruns only this part of the page."""
+    pages = max(1, -(-len(data) // per_page))
+    ss.page_no = min(max(1, ss.get("page_no", 1)), pages)
+    start = (ss.page_no - 1) * per_page
+    shown = data[start:start + per_page]
+    st.query_params.update(scan=str(scan_id), pageno=str(ss.page_no), per=str(per_page),
+                           hide="1" if ss.get("hide_done", True) else "0", kind=kind_name)
+    with st.container(key="sel_bar"):
+        selection_bar(every_kind, "top", *st.columns([4, 1.3], vertical_alignment="center"),
+                      choices=choices)
+    if ss.selected != ss.get("sel_saved"):
+        save_selection(scan_id, ss.selected)
+        ss.sel_saved = set(ss.selected)
+
+    # Groups: one box per group, sized to its images; boxes wrap with the window width
+    q_paths = {a.file_id: a.to_path for a in open_actions(
+        [m.id for _, ms in shown for m in ms if m.status == "quarantined"])}  # one query
+    boxes, by_id = [], {}
+    loading = st.empty()  # skeleton + bar while thumbnails are made (slow on big photos)
+    with loading.container():
+        bar = st.progress(0.0, text="Preparing page…")
+        st.html(SKELETON)
+    for i, (g, ms) in enumerate(shown, 1):
+        alive = [m for m in ms if m.status != "quarantined"]
+        keeper = pick_keeper(alive, choices, g.kind) if alive else None
+        for m in ms:
+            by_id[m.id] = (m, keeper, g.kind)
+        title = f"Group {g.id} · {g.kind.capitalize()}"
+        if g.kind == "near":
+            hashes = [from_bits(str(m.phash)) for m in ms if m.phash is not None]
+            title += f" · {max_distance(hashes)} bits"
+        boxes.append({"title": title,
+                      "subtitle": f"{len(ms)} copies, {mb(g.reclaimable_bytes)}",
+                      "tiles": [tile_data(m, keeper.id if keeper else None, q_paths.get(m.id))
+                                for m in ms]})
+        bar.progress(i / len(shown), text=f"Preparing page: {i} of {len(shown)} groups")
+    loading.empty()
+    tile_grid(boxes, config.TILE_PX, key="tiles_page", on_toggle=toggle,
+              on_restore=restore_file, on_preview=show_preview)
+    if ss.get("preview_id") in by_id:
+        m, keeper, kind = by_id[ss.pop("preview_id")]
+        preview_dialog(m, keeper, kind, q_paths.get(m.id),
+                       q_paths.get(keeper.id) if keeper else None)
+
+    # Bottom: pager (the selection bar above stays in view while scrolling)
+    if pages > 1:
+        b = st.columns([1, 1.4, 1, 3.6], vertical_alignment="center")
+        pager(pages, "bottom", b[0], b[1], b[2])
 
 
 SKELETON = """<style>
@@ -666,7 +862,7 @@ for k, v in ss.pop("pending", {}).items():  # widget values set by the previous 
 ss.setdefault("page", SCAN)
 ss.setdefault("selected", set())  # file ids marked for quarantine, kept across pages
 with st.container(horizontal=True, horizontal_alignment="center", key="page_pills"):
-    page = st.pills("Step", [SCAN, REVIEW, RESTORE, REPORT], key="page",
+    page = st.pills("Step", [SCAN, REVIEW, RESTORE, TUNE, REPORT], key="page",
                     label_visibility="collapsed") or SCAN
 st.query_params["step"] = page
 if ss.get("flash"):
@@ -695,7 +891,7 @@ if page == SCAN:
 
 if page == REVIEW:
     # Toolbar: scan, groups per page, filter, selection helpers
-    r1 = st.columns([3, 1, 1.3, 1.5, 0.9], vertical_alignment="bottom")
+    r1 = st.columns([3, 1, 1.4, 1.3, 1.5, 0.9], vertical_alignment="bottom")
     with r1[0]:
         scan_id = pick_scan("Scan", "review_scan")
     if scan_id:
@@ -703,21 +899,27 @@ if page == REVIEW:
         per_default = {} if "per_page" in ss else {"index": options.index(config.GROUPS_PER_PAGE)}
         per_page = r1[1].selectbox("Groups per page", options, key="per_page", **per_default)
         hide_default = {} if "hide_done" in ss else {"value": True}
-        r1[2].checkbox("Hide cleaned-up groups", key="hide_done", **hide_default)
+        kind_default = {} if "kind_filter" in ss else {"default": "All"}
+        kind_name = r1[2].segmented_control("Show", list(KINDS), key="kind_filter",
+                                            help="Exact: byte-for-byte copies. Near: same "
+                                                 "photo resized, re-compressed or lightly "
+                                                 "edited (pHash).", **kind_default) or "All"
+        r1[3].checkbox("Hide cleaned-up groups", key="hide_done", **hide_default)
         if ss.get("sel_scan") != scan_id:  # selection remembered per scan, across restarts
             ss.selected, ss.sel_scan = load_selection(scan_id), scan_id
         with st.spinner("Loading groups…"):
-            data = load_groups(scan_id)
+            data = load_groups(scan_id, data_version())
         dup_paths = [m.path for _, ms in data for m in ms]
         if ss.get("hide_done", True):
             data = [(g, ms) for g, ms in data
                     if sum(m.status != "quarantined" for m in ms) > 1]
+        every_kind = data  # selection and "Quarantine selected" cover both kinds
+        if KINDS[kind_name]:
+            data = [(g, ms) for g, ms in data if g.kind == KINDS[kind_name]]
         pages = max(1, -(-len(data) // per_page))
         ss.page_no = min(max(1, ss.get("page_no", 1)), pages)
         start = (ss.page_no - 1) * per_page
         shown = data[start:start + per_page]
-        st.query_params.update(scan=str(scan_id), pageno=str(ss.page_no), per=str(per_page),
-                               hide="1" if ss.get("hide_done", True) else "0")
         root = next(r.root for r in all_scans() if r.id == scan_id)
         choices = load_folder_choices(root)
         n_keep = sum(c == KEEP for c in choices.values())
@@ -737,49 +939,23 @@ if page == REVIEW:
                     "move to quarantine; click again to undo. The amber Keep tab is the "
                     "suggested copy to keep: Keep here folders first, Delete from here last, "
                     "then the name without (1), "
-                    "then highest resolution.")
+                    "then highest resolution. In Near groups the highest resolution wins first.")
 
-        if r1[3].button("Select suggested extras", help="On this page: marks every copy "
-                        "except the suggested keeper"):
-            for _, ms in shown:
+        if r1[4].button("Select suggested extras", help="On this page, Exact groups only: "
+                        "marks every copy except the suggested keeper. Near groups are never "
+                        "100% the same, so pick those by hand."):
+            for g, ms in shown:
+                if g.kind != "exact":
+                    continue
                 alive = [m for m in ms if m.status != "quarantined"]
                 if len(alive) > 1:
-                    keeper = pick_keeper(alive, choices)
+                    keeper = pick_keeper(alive, choices, g.kind)
                     ss.selected |= {m.id for m in alive if m.id != keeper.id}
             st.rerun()
-        if r1[4].button("Clear selection", disabled=not ss.selected):
+        if r1[5].button("Clear selection", disabled=not ss.selected):
             ss.selected = set()
             st.rerun()
-        with st.container(key="sel_bar"):
-            selection_bar(data, "top", *st.columns([4, 1.3], vertical_alignment="center"),
-                          choices=choices)
-        if ss.selected != ss.get("sel_saved"):
-            save_selection(scan_id, ss.selected)
-            ss.sel_saved = set(ss.selected)
-
-        # Groups: one box per group, sized to its images; boxes wrap with the window width
-        boxes = []
-        loading = st.empty()  # skeleton + bar while thumbnails are made (slow on big photos)
-        with loading.container():
-            bar = st.progress(0.0, text="Preparing page…")
-            st.html(SKELETON)
-        for i, (g, ms) in enumerate(shown, 1):
-            alive = [m for m in ms if m.status != "quarantined"]
-            suggested = pick_keeper(alive, choices).id if alive else None
-            q_paths = {a.file_id: a.to_path for a in
-                       open_actions([m.id for m in ms if m.status == "quarantined"])}
-            boxes.append({"title": f"Group {g.id}",
-                          "subtitle": f"{len(ms)} copies, {mb(g.reclaimable_bytes)}",
-                          "tiles": [tile_data(m, suggested, q_paths.get(m.id)) for m in ms]})
-            bar.progress(i / len(shown), text=f"Preparing page: {i} of {len(shown)} groups")
-        loading.empty()
-        tile_grid(boxes, config.TILE_PX, key="tiles_page", on_toggle=toggle,
-                  on_restore=restore_file)
-
-        # Bottom: pager (the selection bar above stays in view while scrolling)
-        if pages > 1:
-            b = st.columns([1, 1.4, 1, 3.6], vertical_alignment="center")
-            pager(pages, "bottom", b[0], b[1], b[2])
+        review_grid(data, every_kind, scan_id, choices, per_page, kind_name)
 
 if page == RESTORE:
     st.write(f"Quarantined files sit in `{config.QUARANTINE_DIR_NAME}` inside the scanned "
@@ -812,20 +988,82 @@ if page == RESTORE:
                 except (QuarantineError, OSError) as exc:
                     st.error(str(exc))
 
+if page == TUNE:
+    st.write("Label pairs as the **same photo** (resized, re-compressed, lightly edited) or "
+             "**different**. The table then shows, for each pHash distance, how many pairs "
+             "PixSift would call near duplicates and how many of those you said are really "
+             "the same (precision). Pick the threshold from it.")
+    scan_id = pick_scan("Scan", "tune_scan")
+    if scan_id:
+        pairs, by_id = tune_pairs(scan_id)
+        labels = load_labels(scan_id)
+        todo = [p for p in pairs if f"{p[0]}-{p[1]}" not in labels]
+        n_done = len(pairs) - len(todo)
+        if not pairs:
+            st.info("No pairs found. Re-scan the folder: scans made before Stage 3 have no "
+                    "pHash.")
+        elif len(pairs) < config.TUNE_PAIRS:
+            st.caption(f"This folder has only {len(pairs)} candidate pairs within distance "
+                       f"{config.TUNE_MAX_DISTANCE}.")
+        if pairs:
+            st.progress(n_done / len(pairs), text=f"{n_done} of {len(pairs)} pairs labelled")
+        if todo:
+            a, b, dist = todo[0]
+            key = f"{a}-{b}"
+            left, right = st.columns(2, gap="large")
+            pair_side(left, by_id[a])
+            pair_side(right, by_id[b])
+
+            def label(value, key=key, dist=dist):
+                labels[key] = [dist, value]
+                save_labels(scan_id, labels)
+
+            with st.container(horizontal=True, horizontal_alignment="center"):
+                st.button("Same photo", type="primary", icon=":material/check:",
+                          on_click=label, args=(True,))
+                st.button("Different", icon=":material/close:", on_click=label, args=(False,))
+        if labels:
+            if st.button("Undo last label", type="tertiary", icon=":material/undo:"):
+                labels.pop(next(reversed(labels)))
+                save_labels(scan_id, labels)
+                st.rerun()
+            st.markdown(f"**Threshold table** (in use now: distance <= "
+                        f"{config.NEAR_MAX_DISTANCE})")
+            st.dataframe(threshold_table(labels.values(), config.TUNE_MAX_DISTANCE),
+                         hide_index=True, column_config={
+                             "threshold": "Distance <=", "same": "Same (kept as near)",
+                             "different": "Different (wrongly near)",
+                             "precision": "Precision", "recall": "Recall"})
+            st.caption("Pick the largest distance whose precision you are happy with, then "
+                       "set near.max_distance in config.yaml and "
+                       "re-scan.")
+
 if page == REPORT:
     scan_id = pick_scan("Scan", "report_scan")
     if scan_id:
         r = scan_report(engine, scan_id)
-        c = st.columns(4)
+        c = st.columns(5)
         c[0].metric("Images", f"{r['images']:,}", border=True)
         c[1].metric("Scanned", f"{r['gb_scanned']} GB", border=True)
-        c[2].metric("Duplicate groups", f"{r['exact_groups']:,}", border=True)
-        c[3].metric("Reclaimable", f"{r['gb_reclaimable']} GB", border=True)
-        st.write(f"Size filter skipped {r['share_skipped_by_size_filter']:.1%} of files "
-                 f"(only {r['files_hashed']:,} needed hashing). "
-                 f"Unreadable: {r['unreadable']:,}. Quarantined: {r['quarantined']:,}.")
+        c[2].metric("Exact groups", f"{r['exact_groups']:,}", border=True,
+                    help=f"{r['gb_reclaimable_exact']} GB reclaimable")
+        c[3].metric("Near groups", f"{r['near_groups']:,}", border=True,
+                    help=f"{r['gb_reclaimable_near']} GB reclaimable")
+        c[4].metric("Reclaimable", f"{r['gb_reclaimable']} GB", border=True)
+        labels = load_labels(scan_id)
+        if labels:
+            row = threshold_table(labels.values(), config.NEAR_MAX_DISTANCE)[-1]
+            st.write(f"pHash precision at distance <= {config.NEAR_MAX_DISTANCE}: "
+                     f"{row['precision'] if row['precision'] is not None else 'n/a'} "
+                     f"({row['same']} same, {row['different']} different, "
+                     f"from {len(labels)} labelled pairs).")
+        skipped = r["share_skipped_by_size_filter"]
+        st.write((f"Size filter skipped {skipped:.1%} of files "
+                  f"(only {r['files_hashed']:,} needed hashing). " if skipped is not None
+                  else "Exact check (SHA-256) was off for this scan. ")
+                 + f"Unreadable: {r['unreadable']:,}. Quarantined: {r['quarantined']:,}.")
         st.markdown("**Seconds per step**")
-        st.dataframe([{"Step": k, "Seconds": v} for k, v in r["seconds"].items()],
+        st.dataframe([{"Step": k, "Seconds": str(v)} for k, v in r["seconds"].items()],
                      hide_index=True)
         with engine.connect() as conn:
             bad = conn.execute(select(files.c.path, files.c.error).where(

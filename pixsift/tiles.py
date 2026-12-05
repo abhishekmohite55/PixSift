@@ -3,7 +3,8 @@
 Group boxes sit in a grid of tile-wide columns; each box spans one column per image.
 Dense packing lets a later, smaller group fill a gap, so lines have little blank space.
 
-Click a tile (or its check box) to mark it for quarantine. Text is set with textContent,
+Click a tile (or its check box) to mark it for quarantine; the magnifier button opens
+a preview. Text is set with textContent,
 never innerHTML, because file names come from the user's disk.
 """
 import streamlit as st
@@ -33,6 +34,10 @@ CSS = """
        background: rgba(17, 18, 20, 0.7); color: var(--ps-bg, #111214); font-size: 13px;
        display: flex; align-items: center; justify-content: center; }
 .tile.sel .box { background: var(--ps-bad, #D9776F); border-color: var(--ps-bad, #D9776F); }
+.zoom { position: absolute; top: 76px; right: 8px; width: 24px; height: 24px; padding: 0;
+        border-radius: 4px; border: 1px solid var(--ps-line, #2B2E33); cursor: zoom-in;
+        background: rgba(17, 18, 20, 0.8); color: var(--ps-text, #E8E6E1); font-size: 13px; }
+.zoom:hover, .zoom:focus-visible { border-color: var(--ps-accent, #E9A23B); }
 .keep { position: absolute; top: 4px; left: 4px; padding: 2px 8px; border-radius: 4px 0 4px 0;
         background: var(--ps-accent, #E9A23B); color: #111214; font-size: 12px; font-weight: 500; }
 .state { margin-top: 4px; font-weight: 500; color: var(--ps-bad, #D9776F); }
@@ -88,6 +93,11 @@ export default function (component) {
     tile.appendChild(el('div', 'dir', t.folder));
     tile.appendChild(el('div', 'info', t.info));
     if (t.keeper) tile.appendChild(el('span', 'keep', 'Keep'));
+    const zoom = el('button', 'zoom', '🔍');
+    zoom.title = 'Preview'; zoom.setAttribute('aria-label', 'Preview ' + t.name);
+    zoom.onclick = (e) => { e.stopPropagation(); setTriggerValue('preview', t.id); };
+    zoom.onkeydown = (e) => e.stopPropagation();  // Space/Enter press the button, not the tile
+    tile.appendChild(zoom);
     if (t.selected) tile.appendChild(el('div', 'state', 'Move to quarantine'));
     if (t.quarantined) {
       tile.appendChild(el('div', 'state qdone', 'In quarantine'));
@@ -115,9 +125,9 @@ export default function (component) {
 _tiles = st.components.v2.component("pixsift_tiles", css=CSS, js=JS)
 
 
-def tile_grid(groups: list[dict], tile_px: int, key: str, on_toggle, on_restore):
-    """Show group boxes ({title, subtitle, tiles}). on_toggle(file_id) / on_restore(file_id)
-    run before the next rerun."""
+def tile_grid(groups: list[dict], tile_px: int, key: str, on_toggle, on_restore, on_preview):
+    """Show group boxes ({title, subtitle, tiles}). on_toggle / on_restore / on_preview
+    (each gets a file id) run before the next rerun."""
     def fire(name, handler):
         value = getattr(st.session_state[key], name, None)
         if value is not None:
@@ -125,4 +135,5 @@ def tile_grid(groups: list[dict], tile_px: int, key: str, on_toggle, on_restore)
 
     return _tiles(data={"groups": groups, "tile_px": tile_px}, key=key,
                   on_toggle_change=lambda: fire("toggle", on_toggle),
-                  on_restore_change=lambda: fire("restore", on_restore))
+                  on_restore_change=lambda: fire("restore", on_restore),
+                  on_preview_change=lambda: fire("preview", on_preview))

@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     create_engine,
 )
+from sqlalchemy.dialects.postgresql import BIT
 
 from pixsift import config
 
@@ -33,6 +34,7 @@ scans = Table(
     Column("seconds_inventory", Float),
     Column("seconds_hash", Float),
     Column("seconds_facts", Float),
+    Column("seconds_phash", Float),
 )
 
 files = Table(
@@ -48,6 +50,7 @@ files = Table(
     Column("width", Integer),
     Column("height", Integer),
     Column("taken_at", DateTime),
+    Column("phash", BIT(64)),  # Stage 3: perceptual hash, empty for older scans
     Column("status", String(16), nullable=False, default="ok"),  # ok / unreadable / quarantined
     Column("error", Text),
 )

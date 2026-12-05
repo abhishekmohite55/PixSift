@@ -6,13 +6,19 @@ from pixsift.db import files, groups, scans
 GB = 1024 ** 3
 
 
+def seconds(value: float | None) -> float | str:
+    """Seconds for a step, or "off" when the step was switched off (no time stored)."""
+    return "off" if value is None else round(value, 1)
+
+
 def scan_report(engine, scan_id: int) -> dict:
     with engine.connect() as conn:
         s = conn.execute(select(scans).where(scans.c.id == scan_id)).one()
-        n_groups, reclaim = conn.execute(
-            select(func.count(), func.coalesce(func.sum(groups.c.reclaimable_bytes), 0))
-            .where(groups.c.scan_id == scan_id)
-        ).one()
+        by_kind = {k: (n, b) for k, n, b in conn.execute(
+            select(groups.c.kind, func.count(),
+                   func.coalesce(func.sum(groups.c.reclaimable_bytes), 0))
+            .where(groups.c.scan_id == scan_id).group_by(groups.c.kind)
+        ).all()}
         status_counts = dict(conn.execute(
             select(files.c.status, func.count()).where(files.c.scan_id == scan_id)
             .group_by(files.c.status)
@@ -24,16 +30,22 @@ def scan_report(engine, scan_id: int) -> dict:
         "finished_at": s.finished_at,
         "images": seen,
         "gb_scanned": round((s.bytes_seen or 0) / GB, 3),
-        "exact_groups": n_groups,
-        "gb_reclaimable": round(reclaim / GB, 3),
+        "exact_groups": by_kind.get("exact", (0, 0))[0],
+        "near_groups": by_kind.get("near", (0, 0))[0],
+        "gb_reclaimable_exact": round(by_kind.get("exact", (0, 0))[1] / GB, 3),
+        "gb_reclaimable_near": round(by_kind.get("near", (0, 0))[1] / GB, 3),
+        "gb_reclaimable": round(sum(b for _, b in by_kind.values()) / GB, 3),
         "files_hashed": s.files_hashed,
-        "share_skipped_by_size_filter": round(1 - (s.files_hashed or 0) / seen, 3) if seen else 0,
+        # None when the exact (SHA-256) check was switched off for this scan
+        "share_skipped_by_size_filter": (round(1 - (s.files_hashed or 0) / seen, 3) if seen else 0)
+        if s.seconds_hash is not None else None,
         "unreadable": status_counts.get("unreadable", 0),
         "quarantined": status_counts.get("quarantined", 0),
         "seconds": {
             "inventory": round(s.seconds_inventory or 0, 1),
-            "hash": round(s.seconds_hash or 0, 1),
+            "hash": seconds(s.seconds_hash),
             "image_facts": round(s.seconds_facts or 0, 1),
+            "phash": seconds(s.seconds_phash),
         },
     }
 
@@ -48,13 +60,14 @@ def format_report(r: dict) -> str:
     return "\n".join([
         f"Scan #{r['scan_id']}: {r['root']}",
         f"Images: {r['images']:,}  ({r['gb_scanned']} GB)",
-        f"Exact duplicate groups: {r['exact_groups']:,}",
+        f"Exact duplicate groups: {r['exact_groups']:,}  ({r['gb_reclaimable_exact']} GB)",
+        f"Near duplicate groups: {r['near_groups']:,}  ({r['gb_reclaimable_near']} GB)",
         f"Reclaimable: {r['gb_reclaimable']} GB",
         f"Hashed: {r['files_hashed']:,}  (skipped by size filter: "
-        f"{r['share_skipped_by_size_filter']:.1%})",
+        f"{r['share_skipped_by_size_filter']:.1%})" if r["share_skipped_by_size_filter"] is not None
+        else "Exact check (SHA-256): off",
         f"Unreadable: {r['unreadable']:,}   Quarantined: {r['quarantined']:,}",
-        f"Time: inventory {sec['inventory']}s, hash {sec['hash']}s, "
-        f"image facts {sec['image_facts']}s",
+        "Time: " + ", ".join(f"{k} {v}" if v == "off" else f"{k} {v}s" for k, v in sec.items()),
     ])
 
 

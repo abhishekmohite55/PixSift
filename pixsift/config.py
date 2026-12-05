@@ -1,39 +1,66 @@
-"""Changeable values live here, not in code. Override with environment variables."""
+"""Settings, loaded once at start.
+
+Secrets come from .env (see .env.example); every other changeable value comes from config.yaml.
+Both live in the project folder. A missing value stops the app with a clear message.
+"""
 import os
 from pathlib import Path
 
+import yaml
+from dotenv import load_dotenv
+
 PROJECT_DIR = Path(__file__).resolve().parent.parent
+ENV_FILE = PROJECT_DIR / ".env"
+CONFIG_FILE = PROJECT_DIR / "config.yaml"
 
-# Postgres 17 + pgvector in Docker (see docker-compose.yml). Override with PIXSIFT_DATABASE_URL.
-DATABASE_URL = os.environ.get(
-    "PIXSIFT_DATABASE_URL", "postgresql+psycopg://pixsift:pixsift@127.0.0.1:5433/pixsift"
-)
+load_dotenv(ENV_FILE)
 
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".bmp", ".gif"}
 
-# Created inside the scanned folder, so it is always on the same drive. Skipped by the scan.
-QUARANTINE_DIR_NAME = "_pixsift_quarantine"
-MANIFEST_NAME = "manifest.jsonl"
+def secret(name: str) -> str:
+    value = os.environ.get(name)
+    if not value:
+        raise RuntimeError(f"{name} is not set. Copy .env.example to .env in {PROJECT_DIR} "
+                           "and fill it in.")
+    return value
 
-HASH_CHUNK_BYTES = 1024 * 1024
-# Parallel file readers. Lower to 1-2 if the photos are on a slow USB hard disk.
-WORKERS = int(os.environ.get("PIXSIFT_WORKERS", "4"))
 
-THUMBNAIL_PX = 320
-GROUPS_PER_PAGE_OPTIONS = (10, 25, 50, 100)  # review page: choices in 'Groups per page'
-GROUPS_PER_PAGE = 25  # default choice
-TILE_PX = 130  # width of one image tile on the review page
+try:
+    _cfg = yaml.safe_load(CONFIG_FILE.read_text(encoding="utf-8"))
+except OSError as exc:
+    raise RuntimeError(f"Cannot read {CONFIG_FILE}: {exc}") from exc
 
-DB_CONNECT_TIMEOUT = 5  # seconds
+# Postgres 17 + pgvector in Docker (see docker-compose.yml)
+DATABASE_URL = secret("DATABASE_URL")
 
-# Names from docker-compose.yml, shown in the UI's "Where are the hashes?" panel.
-DOCKER_CONTAINER = "pixsift-db"
-DOCKER_VOLUME = "pixsift_pixsift_pg"  # compose prefixes the folder name: <folder>_pixsift_pg
+IMAGE_EXTENSIONS = set(_cfg["scan"]["image_extensions"])
+HASH_CHUNK_BYTES = _cfg["scan"]["hash_chunk_bytes"]
+WORKERS = _cfg["scan"]["workers"]
+EXACT_DEFAULT = _cfg["scan"]["exact_default"]
+NEAR_DEFAULT = _cfg["scan"]["near_default"]
 
-SCAN_REFRESH_SECONDS = 1.0  # how often the live scan view updates
-MAX_FOLDER_CARDS = 24  # folder cards shown at once in the live scan view
-MAX_BROWSER_FOLDERS = 300  # sub-folders listed at once in the folder browser
+QUARANTINE_DIR_NAME = _cfg["quarantine"]["dir_name"]
+MANIFEST_NAME = _cfg["quarantine"]["manifest_name"]
 
-# Keeper rule: the owner marks folders "Keep here" or "Delete from here" in the review popup.
-DUMP_FOLDERS_FILE = PROJECT_DIR / "dump_folders.json"  # owner's folder choices, per scanned folder
-UI_STATE_FILE = PROJECT_DIR / "ui_state.json"  # selected images per scan, kept across restarts
+NEAR_MAX_DISTANCE = _cfg["near"]["max_distance"]
+PHASH_DECODE_PX = _cfg["near"]["phash_decode_px"]
+TUNE_PAIRS = _cfg["near"]["tune_pairs"]
+TUNE_MAX_DISTANCE = _cfg["near"]["tune_max_distance"]
+
+THUMBNAIL_PX = _cfg["review"]["thumbnail_px"]
+PREVIEW_PX = _cfg["review"]["preview_px"]
+GROUPS_PER_PAGE_OPTIONS = tuple(_cfg["review"]["groups_per_page_options"])
+GROUPS_PER_PAGE = _cfg["review"]["groups_per_page"]
+TILE_PX = _cfg["review"]["tile_px"]
+
+SCAN_REFRESH_SECONDS = _cfg["live_scan"]["refresh_seconds"]
+MAX_FOLDER_CARDS = _cfg["live_scan"]["max_folder_cards"]
+MAX_BROWSER_FOLDERS = _cfg["live_scan"]["max_browser_folders"]
+
+DB_CONNECT_TIMEOUT = _cfg["database"]["connect_timeout"]
+DOCKER_CONTAINER = _cfg["database"]["docker_container"]
+DOCKER_VOLUME = _cfg["database"]["docker_volume"]
+
+DUMP_FOLDERS_FILE = PROJECT_DIR / _cfg["files"]["dump_folders"]
+UI_STATE_FILE = PROJECT_DIR / _cfg["files"]["ui_state"]
+LABELS_FILE = PROJECT_DIR / _cfg["files"]["labels"]
+THUMBS_DIR = PROJECT_DIR / _cfg["files"]["thumbs_dir"]

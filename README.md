@@ -39,16 +39,19 @@ PixSift has two parts that run side by side on your PC:
 | File | Job |
 |---|---|
 | `pixsift/cli.py` | The `pixsift` command: `scan`, `ui`, `report`, `db-check` |
-| `pixsift/ui.py` | The web app (Streamlit): Scan, Review, Quarantine & restore, Report steps |
+| `pixsift/ui.py` | The web app (Streamlit): Scan, Review, Quarantine & restore, Tune near, Report steps |
 | `pixsift/tiles.py` | Clickable image tiles on the Review page |
-| `pixsift/scan.py` | Stage 1 scan: list files, size filter, SHA-256, image facts, duplicate groups |
+| `pixsift/scan.py` | The scan: list files, size filter, SHA-256, image facts, pHash, exact and near groups |
+| `pixsift/near.py` | Near duplicates: pHash distance, matching pairs, grouping, pair sampling and the threshold table |
 | `pixsift/progress.py` | Live scan progress per folder (the cards) and the Stop switch |
 | `pixsift/drives.py` | Drive list, folder list, breadcrumb path, image count per folder |
 | `pixsift/keeper.py` | Which copy to keep: highest resolution, then largest file, then oldest date |
 | `pixsift/quarantine.py` | Move copies to `_pixsift_quarantine`, restore them, write the manifest |
 | `pixsift/report.py` | Numbers for a scan, and where the hashes are stored |
 | `pixsift/db.py` | Table definitions and the database connection |
-| `pixsift/config.py` | Every value you may want to change |
+| `pixsift/config.py` | Loads `.env` (secrets) and `config.yaml` (settings) |
+| `config.yaml` | Every value you may want to change |
+| `.env.example` | Names of the secrets to put in your `.env` (never pushed) |
 | `pixsift/migrations/` | Alembic schema migrations (run automatically on start) |
 | `.streamlit/config.toml` | The app's theme (colours, fonts) |
 | `docker-compose.yml` | The database service |
@@ -61,11 +64,15 @@ PixSift has two parts that run side by side on your PC:
    gif. Skip `_pixsift_quarantine`. Record path, size and modified date.
 2. **Size filter.** Only files that share their size with another file can be exact copies, so
    only those are hashed. A file with a unique size gets no hash in this stage.
-3. **Hash.** SHA-256 of each same-size file, several files at a time (`PIXSIFT_WORKERS`).
+3. **Hash.** SHA-256 of each same-size file, several files at a time (`scan.workers` in `config.yaml`).
 4. **Image facts.** Width, height and photo date (EXIF) for every readable file. Files that
    cannot be read are listed in the Report, never skipped silently.
-5. **Group.** Files with the same SHA-256 form one duplicate group.
-6. **Save.** Everything is written to the database in one go. If you press **Stop** before this
+5. **pHash.** A 64-bit "looks like" fingerprint of every readable image. Resized,
+   re-compressed or lightly edited copies get fingerprints that differ in only a few bits.
+6. **Group.** Files with the same SHA-256 form one exact group. Images whose pHash differs in at
+   most `NEAR_MAX_DISTANCE` bits (default 6) form one near group. A file is in at most one
+   group: exact copies take part in near matching only through their group's keeper.
+7. **Save.** Everything is written to the database in one go. If you press **Stop** before this
    step, nothing is saved.
 
 The scan only reads files. Nothing in your photos folder changes until you quarantine.
@@ -121,6 +128,16 @@ pip install -e ".[dev]"
 
 Expected: ends with `Successfully installed ... pixsift-0.2.0 ...`. The `-e` means the
 `pixsift` command always runs the code in this folder, so code changes need no reinstall.
+
+**Step 4b. Create your `.env`** (secrets: database name, user, password, URLs).
+
+```powershell
+Copy-Item .env.example .env
+notepad .env
+```
+
+Fill in every line. `.env` is never pushed to git. If your database volume already exists, use
+the same user, password and database name it was created with (they only apply on first start).
 
 **Step 5. Start the database** (see section 3 for what this does).
 
@@ -227,12 +244,16 @@ Run it from `F:\PixSift`, so Streamlit finds the theme in `.streamlit\config.tom
 
 1. **Pick a drive** in the *Drive* row (free space is shown). Plugged in a USB disk? Press
    **Refresh**.
-2. **Go to your photos folder.** Click a folder in the list to go into it. Click
-   **.. (up one level)** to go back, or click any part of the **Path** above the list. Type in the
-   filter box to find a folder in a long list. For a network share without a drive letter, open
+2. **Go to your photos folder.** Folders show as a grid of yellow folder icons (like Windows
+   Explorer). Click a folder to go into it. Click **⬆ Up** to go back, or click any part of the
+   path above the grid. Type in the filter box to find a folder in a long list. For a network share without a drive letter, open
    **Network share (NAS)** and type the address (for example `\\NAS\photos`).
 3. The right-hand panel shows the folder, how many images sit directly in it, and how many
-   sub-folders it has. Press **Scan this folder**. All sub-folders are included.
+   sub-folders it has. Choose the checks with the two switches: **Exact duplicates (SHA-256)**
+   and **Near duplicates (pHash)** (at least one on; defaults in `config.yaml`,
+   `scan.exact_default` / `scan.near_default`). A switched-off check is skipped and shows as
+   "off" in the cards and the Report. With Exact off, byte-identical copies show up as Near groups
+   (distance 0) instead. Press **Scan this folder**. All sub-folders are included.
 4. **While it scans**, under the progress bar you see:
    - totals: images found, folders with images, hashed, size and date read, time;
    - **Working on now**: the folder being read at this moment;
@@ -265,14 +286,36 @@ When a scan finishes, the app opens this page by itself and shows a "Scan comple
   you on the same page so you can carry on. A group where every copy is selected is skipped:
   PixSift always keeps one copy.
 - Quarantined images show greyed out with a **Restore** button.
+- **🔍 on a tile** opens a large preview with path, resolution, size and date. In near groups it
+  shows the image side by side with the ★ keeper, so small differences are easy to spot.
+- Near group titles show how close the copies are, e.g. "Near · 3 bits" (0 = looks identical to
+  pHash; higher = more different). pHash compares the rough light/dark layout only, so check
+  near groups by eye.
+- **Select suggested extras** marks Exact groups only. Near groups are never 100% the same, so
+  pick those by hand.
+- Clicking tiles, paging and the selection bar redraw only the groups, not the whole page.
+  Thumbnails are made once and kept in `.thumbs\` (safe to delete; it is rebuilt).
+- **Show: All / Exact / Near** filters the groups. Exact groups are byte-for-byte copies; near
+  groups are the same photo resized, re-compressed or lightly edited. Each group title says which.
+  In near groups the ★ keeper is the highest resolution first, then the usual order.
 
 ### Quarantine & restore tab
 
 Every moved file, with **Restore** per file or **Restore all**.
 
+### Tune near tab
+
+Picks up to 100 image pairs whose pHash distance is 0 to 12, spread over the distances. For each
+pair press **Same photo** or **Different** (**Undo last label** takes one back). Labels are saved
+per scan in `labelled_pairs.json` (local, not in git). The table shows, for each distance, how
+many labelled pairs would count as near and the precision (share that really are the same photo).
+Pick the largest distance with a precision you trust, set it in
+`config.yaml` (`near.max_distance`), and re-scan.
+
 ### Report tab
 
-Images, GB scanned, duplicate groups, GB reclaimable, seconds per step, unreadable files.
+Images, GB scanned, exact and near groups, GB reclaimable, pHash precision at the threshold in use
+(once pairs are labelled), seconds per step, unreadable files.
 
 ### Where do quarantined files go?
 
@@ -285,7 +328,9 @@ Example: scan `D:\Photos`, quarantine `D:\Photos\2019\Goa\IMG_1.jpg` and it goes
 
 - The scan only reads files. Stop during a scan saves nothing and changes nothing.
 - Before each move, PixSift re-hashes the file and the keeper. If anything changed since the scan,
-  it stops and moves nothing more (re-scan first).
+  it stops and moves nothing more (re-scan first). In exact groups the file must still be
+  byte-identical to the keeper. In near groups (not identical by design) its size and modified
+  time must still match the scan.
 - The keeper can never be quarantined, so every group keeps one copy.
 - It never overwrites: not when moving into quarantine, not when restoring.
 
@@ -300,6 +345,7 @@ With the environment on (`.venv\Scripts\Activate.ps1`) and the database running:
 | `pixsift --help` | List the commands | `usage: pixsift [-h] {scan,ui,report,db-check} ...` |
 | `pixsift db-check` | Connect, create or upgrade the tables | `Database OK: ...` |
 | `pixsift scan "D:\Photos"` | Scan a folder from the terminal (read-only) | Live counts per step, then the report |
+| `pixsift scan "D:\Photos" --no-near` | Same, exact check only (`--no-exact`: near check only) | Skipped step shows "off" |
 | `pixsift report` | Numbers for the latest scan | `Scan #N: ...`, images, groups, reclaimable GB, times |
 | `pixsift report --scan-id 3` | Numbers for scan 3 | Same, for that scan |
 | `pixsift ui` | Start the web app | `Local URL: http://localhost:8501` |
@@ -358,23 +404,27 @@ for restore). Files with a unique size have an empty `sha256` in Stage 1.
 | 1 Scan | Pick a folder on another drive by clicking, scan it; the Report tab shows images, GB and GB reclaimable |
 | 2 Review | Quarantine 20 groups, check the files are in `_pixsift_quarantine`, press Restore all, check every file is back |
 | 2 fixes | Cards update live on a big folder; Stop ends it and no new scan appears in Report; hashes panel shows the count |
+| 3 Near | Re-scan; Review shows Near groups with the filter; label 100 pairs in Tune near; pick the threshold |
 
 ---
 
 ## 9. Settings
 
-Changeable values are in `pixsift/config.py`. Two can be set as environment variables
-(PowerShell, for the current window):
+Two files in the project folder, read when PixSift starts:
 
-```powershell
-$env:PIXSIFT_WORKERS = "2"
-```
+- **`.env`**: secrets only (`DATABASE_URL`, `TEST_DATABASE_URL`, `POSTGRES_USER`,
+  `POSTGRES_PASSWORD`, `POSTGRES_DB`). Never pushed to git; `.env.example` lists the names.
+  `docker-compose.yml` reads the `POSTGRES_*` values from it too.
+- **`config.yaml`**: every other setting, with a comment on each. The ones you are most likely to
+  change:
+  - `scan.workers` (4): files processed at once. 1-2 for a slow USB hard disk, 8 on an SSD.
+  - `near.max_distance` (6): pHash bits two images may differ in and still be near copies.
+    Choose it on the Tune near tab.
+  - `review.groups_per_page` (25), `review.thumbnail_px` (260), `review.preview_px` (1600),
+    `live_scan.refresh_seconds` (1).
 
-- `PIXSIFT_WORKERS` (default 4): parallel file readers. Use 1 or 2 for a slow USB hard disk.
-- `PIXSIFT_DATABASE_URL`: a different Postgres.
-
-Others in `config.py`: `SCAN_REFRESH_SECONDS` (how often the live cards update, default 1),
-`MAX_FOLDER_CARDS` (24), `MAX_BROWSER_FOLDERS` (300), `GROUPS_PER_PAGE` (10), `THUMBNAIL_PX` (320).
+Edit the file, then restart `pixsift ui` (or re-run the command). A missing value stops PixSift
+with a message naming it.
 
 ---
 
@@ -383,7 +433,7 @@ Others in `config.py`: `SCAN_REFRESH_SECONDS` (how often the live cards update, 
 - **"PixSift cannot reach its database"**: open Docker Desktop, wait for *Engine running*, run
   `docker compose up -d --wait` in `F:\PixSift`, refresh the page.
 - **`pixsift` is not recognized**: the environment is off. Run `.venv\Scripts\Activate.ps1`.
-- **Port 5433 in use**: change `5433` in `docker-compose.yml` and set `PIXSIFT_DATABASE_URL`.
+- **Port 5433 in use**: change `5433` in `docker-compose.yml` and in both URLs in `.env`.
 - **The app looks plain (no dark theme)**: start it from `F:\PixSift` (`pixsift ui` does this).
 - **Very long Windows paths** (over 260 characters) may fail to move; PixSift shows the error
   and moves nothing more.

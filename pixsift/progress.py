@@ -12,6 +12,7 @@ PHASE_LABELS = {
     "inventory": "Listing files",
     "hash": "Hashing same-size files",
     "facts": "Reading image size and date",
+    "phash": "Fingerprinting images (pHash)",
     "save": "Saving results to the database",
 }
 
@@ -27,6 +28,8 @@ class FolderCount:
     hash_done: int = 0
     facts_total: int = 0
     facts_done: int = 0
+    phash_total: int = 0
+    phash_done: int = 0
 
     def add(self, other: "FolderCount") -> None:
         self.images += other.images
@@ -34,6 +37,8 @@ class FolderCount:
         self.hash_done += other.hash_done
         self.facts_total += other.facts_total
         self.facts_done += other.facts_done
+        self.phash_total += other.phash_total
+        self.phash_done += other.phash_done
 
 
 @dataclass
@@ -58,6 +63,7 @@ class ScanTracker:
     started: float = field(default_factory=time.time)
     finished: float | None = None
     folders: dict[str, FolderCount] = field(default_factory=dict)
+    steps: dict[str, bool] = field(default_factory=dict)  # {"hash": on?, "phash": on?}
     _stop: threading.Event = field(default_factory=threading.Event, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -191,6 +197,10 @@ def folder_status(state: str, phase: str, count: FolderCount, is_current: bool) 
     if phase == "facts":
         if count.facts_done < count.facts_total:
             return "Reading" if count.facts_done else "Queued"
+        return "Read"
+    if phase == "phash":
+        if count.phash_done < count.phash_total:
+            return "Fingerprinting" if count.phash_done else "Queued"
         return "Done"
     return "Saving" if phase == "save" else "Done"
 
