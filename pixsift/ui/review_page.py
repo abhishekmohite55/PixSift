@@ -7,6 +7,7 @@ import os
 
 import streamlit as st
 from PIL import Image, ImageOps
+from sqlalchemy import select
 
 from pixsift import config
 from pixsift.drives import md_text
@@ -19,8 +20,10 @@ from pixsift.keeper import (
     plan_quarantine,
     subfolder_counts,
 )
+from pixsift.db import embeddings
 from pixsift.near import from_bits, max_distance
 from pixsift.quarantine import QuarantineError, quarantine_group, restore
+from pixsift.similar import has_pairs, lowest_cosine, regroup
 from pixsift.tiles import tile_grid
 from pixsift.ui.common import (
     KINDS,
@@ -250,14 +253,44 @@ def preview_side(col, m, label: str, path: str):
 
 @st.dialog("Preview", width="large")
 def preview_dialog(m, keeper, kind: str, q_path: str | None, keeper_q_path: str | None):
-    """One image large; in near groups side by side with the suggested keeper."""
-    if kind == "near" and keeper is not None and keeper.id != m.id:
+    """One image large; in near and similar groups side by side with the suggested keeper."""
+    if kind in ("near", "similar") and keeper is not None and keeper.id != m.id:
         left, right = st.columns(2, gap="medium")
         preview_side(left, m, "This image", q_path or m.path)
         preview_side(right, keeper, "Suggested keeper", keeper_q_path or keeper.path)
     else:
         preview_side(st, m, "Suggested keeper" if keeper and keeper.id == m.id else "This image",
                      q_path or m.path)
+
+
+@st.cache_data(max_entries=20, show_spinner=False)
+def page_vectors(shas: tuple[str, ...]) -> dict:
+    """CLIP vectors of the similar-group photos on one page (one query per page)."""
+    with get_engine().connect() as conn:
+        return dict(conn.execute(select(embeddings.c.sha256, embeddings.c.embedding)
+                                 .where(embeddings.c.sha256.in_(shas))).all())
+
+
+def set_strictness(scan_id: int):
+    value = round(ss[f"sim_cut_{scan_id}"], 2)
+    n = regroup(get_engine(), scan_id, value)
+    config.save_similar_min_cosine(value)
+    ss.page_no = 1
+    ss.flash = ("success", f"Similar strictness {value:.2f}: {n:,} groups. Saved as the default "
+                           "in config.yaml.")
+
+
+def strictness_slider(scan_id: int):
+    """Similar filter only: rebuild Similar groups at another strictness (no CLIP run)."""
+    if not has_pairs(get_engine(), scan_id):
+        st.caption("Run CLIP again on this scan to use the strictness slider (takes seconds, "
+                   "no photo is read again).")
+        return
+    st.slider("Similar strictness", min_value=float(config.SIMILAR_PAIR_FLOOR), max_value=0.99,
+              step=0.01, value=float(config.SIMILAR_MIN_COSINE), key=f"sim_cut_{scan_id}",
+              on_change=set_strictness, args=(scan_id,),
+              help="How alike a photo must be to its group's centre photo (1.00 = looks "
+                   "identical). Higher: fewer, tighter groups. Lower: more, looser groups.")
 
 
 def show_preview(file_id):
@@ -288,6 +321,8 @@ def review_grid(data, every_kind, scan_id, choices, per_page, kind_name):
     with loading.container():
         bar = st.progress(0.0, text="Preparing page…")
         st.html(SKELETON)
+    vectors = page_vectors(tuple(sorted({m.sha256 for g, ms in shown if g.kind == "similar"
+                                         for m in ms if m.sha256})))
     for i, (g, ms) in enumerate(shown, 1):
         alive = [m for m in ms if m.status != "quarantined"]
         keeper = pick_keeper(alive, choices, g.kind) if alive else None
@@ -297,6 +332,9 @@ def review_grid(data, every_kind, scan_id, choices, per_page, kind_name):
         if g.kind == "near":
             hashes = [from_bits(str(m.phash)) for m in ms if m.phash is not None]
             title += f" · {max_distance(hashes)} bits"
+        elif g.kind == "similar":
+            cosine = lowest_cosine([vectors[m.sha256] for m in ms if m.sha256 in vectors])
+            title += f" · {cosine:.2f}"
         boxes.append({"title": title,
                       "subtitle": f"{len(ms)} copies, {mb(g.reclaimable_bytes)}",
                       "tiles": [tile_data(m, keeper.id if keeper else None, q_paths.get(m.id))
@@ -340,8 +378,12 @@ def show():
         kind_name = r1[2].segmented_control("Show", list(KINDS), key="kind_filter",
                                             help="Exact: byte-for-byte copies. Near: same "
                                                  "photo resized, re-compressed or lightly "
-                                                 "edited (pHash).", **kind_default) or "All"
+                                                 "edited (pHash). Similar: different shots of "
+                                                 "the same moment (CLIP).",
+                                            **kind_default) or "All"
         r1[3].checkbox("Hide cleaned-up groups", key="hide_done", **hide_default)
+        if KINDS[kind_name] == "similar":
+            strictness_slider(scan_id)
         if ss.get("sel_scan") != scan_id:  # selection remembered per scan, across restarts
             ss.selected, ss.sel_scan = load_selection(scan_id), scan_id
         with st.spinner("Loading groups…"):
@@ -376,11 +418,12 @@ def show():
                     "move to quarantine; click again to undo. The amber Keep tab is the "
                     "suggested copy to keep: Keep here folders first, Delete from here last, "
                     "then the name without (1), "
-                    "then highest resolution. In Near groups the highest resolution wins first.")
+                    "then highest resolution. In Near and Similar groups the highest resolution "
+                    "wins first.")
 
         if r1[4].button("Select suggested extras", help="On this page, Exact groups only: "
-                        "marks every copy except the suggested keeper. Near groups are never "
-                        "100% the same, so pick those by hand."):
+                        "marks every copy except the suggested keeper. Near and Similar groups "
+                        "are never 100% the same, so pick those by hand."):
             for g, ms in shown:
                 if g.kind != "exact":
                     continue

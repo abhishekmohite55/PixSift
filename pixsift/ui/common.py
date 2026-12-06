@@ -53,9 +53,11 @@ def make_thumbnail(path: str) -> bytes | None:
         return None
 
 
-SCAN, REVIEW, RESTORE, TUNE, REPORT = ("Scan", "Review duplicates", "Quarantine & restore",
-                                       "Tune near", "Report")
-KINDS = {"All": None, "Exact": "exact", "Near": "near"}  # Review filter: groups.kind
+SCAN, REVIEW, RESTORE, TUNE, SEARCH, REPORT = ("Scan", "Review duplicates",
+                                               "Quarantine & restore", "Tune near", "Search",
+                                               "Report")
+# Review filter: groups.kind
+KINDS = {"All": None, "Exact": "exact", "Near": "near", "Similar": "similar"}
 
 
 def init_state():
@@ -63,6 +65,7 @@ def init_state():
     ss.setdefault("browse", None)
     ss.setdefault("root", None)
     ss.setdefault("scan_job", None)
+    ss.setdefault("embed_job", None)
     ss.setdefault("live_polling", False)
 
 
@@ -73,10 +76,12 @@ def all_scans():
 
 
 def data_version() -> tuple:
-    """Changes whenever a file is quarantined or restored (from the app or the CLI)."""
+    """Changes whenever a file is quarantined or restored (from the app or the CLI), or the
+    groups are rebuilt (CLIP run, strictness slider: new group ids)."""
     with get_engine().connect() as conn:
-        return tuple(conn.execute(select(func.count(), func.count(actions.c.undone_at))
-                                  .select_from(actions)).one())
+        moves = conn.execute(select(func.count(), func.count(actions.c.undone_at))
+                             .select_from(actions)).one()
+        return (*moves, conn.execute(select(func.max(groups.c.id))).scalar())
 
 
 @st.cache_data(max_entries=4, show_spinner=False)

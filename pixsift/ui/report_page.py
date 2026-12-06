@@ -6,6 +6,7 @@ from pixsift import config
 from pixsift.db import files
 from pixsift.near import threshold_table
 from pixsift.report import scan_report
+from pixsift.search import load_checks
 from pixsift.ui.common import get_engine, load_labels, pick_scan
 
 
@@ -13,14 +14,29 @@ def show():
     scan_id = pick_scan("Scan", "report_scan")
     if scan_id:
         r = scan_report(get_engine(), scan_id)
-        c = st.columns(5)
+        c = st.columns(6)
         c[0].metric("Images", f"{r['images']:,}", border=True)
         c[1].metric("Scanned", f"{r['gb_scanned']} GB", border=True)
         c[2].metric("Exact groups", f"{r['exact_groups']:,}", border=True,
                     help=f"{r['gb_reclaimable_exact']} GB reclaimable")
         c[3].metric("Near groups", f"{r['near_groups']:,}", border=True,
                     help=f"{r['gb_reclaimable_near']} GB reclaimable")
-        c[4].metric("Reclaimable", f"{r['gb_reclaimable']} GB", border=True)
+        c[4].metric("Similar groups", f"{r['similar_groups']:,}", border=True,
+                    help=f"{r['gb_reclaimable_similar']} GB if you keep one shot per group "
+                         "(not counted in Reclaimable)")
+        c[5].metric("Reclaimable", f"{r['gb_reclaimable']} GB", border=True,
+                    help="Exact + near copies")
+        clip = r["clip"]
+        if clip:
+            st.write(f"CLIP: {clip['images']:,} images at **{clip['images_per_second']} "
+                     f"images/s** (GPU alone {clip['gpu_images_per_second']} images/s). "
+                     f"Waited {clip['seconds_waiting_for_files']} s for files (disk + decode), "
+                     f"{clip['seconds_gpu']} s on the GPU. "
+                     f"Images with vectors: {r['images_with_vectors']:,}.")
+        checks = load_checks(scan_id)
+        if checks:
+            st.write(f"Text search: {sum(checks.values())} of {len(checks)} checked queries had "
+                     f"a right photo in the top {config.SEARCH_TOP_N_CHECK}.")
         labels = load_labels(scan_id)
         if labels:
             row = threshold_table(labels.values(), config.NEAR_MAX_DISTANCE)[-1]

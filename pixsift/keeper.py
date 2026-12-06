@@ -2,7 +2,8 @@
 then no copy suffix in the name, then highest resolution, largest file, oldest date.
 
 Near groups (Stage 3, owner 5 Dec 2026): highest resolution comes first, then the order above,
-because near copies are often smaller, re-compressed versions."""
+because near copies are often smaller, re-compressed versions.
+Similar groups (Stage 4) use the near order too."""
 import os
 import re
 from collections import Counter
@@ -50,7 +51,7 @@ def keeper_sort_key(f, choices=None, kind: str = "exact") -> tuple:
     # more pixels first, bigger file first, older date first, then path for ties.
     key = (CHOICE_RANK[folder_choice(f.path, choices or {})], has_copy_suffix(f.path),
            -pixels, -f.size_bytes, date, f.path)
-    return (-pixels, *key) if kind == "near" else key
+    return (-pixels, *key) if kind in ("near", "similar") else key
 
 
 def pick_keeper(members, choices=None, kind: str = "exact"):

@@ -2,6 +2,7 @@
 from functools import cache
 from pathlib import Path
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -35,6 +36,12 @@ scans = Table(
     Column("seconds_hash", Float),
     Column("seconds_facts", Float),
     Column("seconds_phash", Float),
+    # Stage 4: last CLIP run on this scan (embed = whole run, read = time the GPU waited for
+    # files, gpu = time in the model); images_embedded = new embeddings made in that run.
+    Column("seconds_embed", Float),
+    Column("seconds_embed_read", Float),
+    Column("seconds_embed_gpu", Float),
+    Column("images_embedded", Integer),
 )
 
 files = Table(
@@ -68,6 +75,25 @@ group_members = Table(
     Column("group_id", Integer, ForeignKey("groups.id"), primary_key=True),
     Column("file_id", Integer, ForeignKey("files.id"), primary_key=True),
     Column("is_keeper", Boolean, nullable=False, default=False),
+)
+
+# Stage 4: one CLIP vector per unique image (sha256), shared by every scan that holds it.
+embeddings = Table(
+    "embeddings", metadata,
+    Column("sha256", String(64), primary_key=True),
+    Column("embedding", Vector(512), nullable=False),  # unit length, so dot = cosine
+    Column("model", Text, nullable=False),  # e.g. "ViT-B-32/laion2b_s34b_b79k"
+    Column("created_at", DateTime, nullable=False),
+)
+
+# Stage 4: photo pairs of a scan whose CLIP cosine is at least similar.pair_floor. The Review
+# slider builds Similar groups from these, so changing it needs no CLIP run.
+similar_pairs = Table(
+    "similar_pairs", metadata,
+    Column("scan_id", Integer, ForeignKey("scans.id"), nullable=False, index=True),
+    Column("file_a", Integer, ForeignKey("files.id"), primary_key=True),
+    Column("file_b", Integer, ForeignKey("files.id"), primary_key=True),
+    Column("cosine", Float, nullable=False),
 )
 
 actions = Table(
