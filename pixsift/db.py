@@ -42,6 +42,9 @@ scans = Table(
     Column("seconds_embed_read", Float),
     Column("seconds_embed_gpu", Float),
     Column("images_embedded", Integer),
+    # Stage 5: files whose values were taken from an earlier scan (same path, size, date)
+    Column("files_reused", Integer),
+    Column("seconds_reuse", Float),
 )
 
 files = Table(
@@ -73,7 +76,7 @@ groups = Table(
 group_members = Table(
     "group_members", metadata,
     Column("group_id", Integer, ForeignKey("groups.id"), primary_key=True),
-    Column("file_id", Integer, ForeignKey("files.id"), primary_key=True),
+    Column("file_id", Integer, ForeignKey("files.id"), primary_key=True, index=True),
     Column("is_keeper", Boolean, nullable=False, default=False),
 )
 
@@ -92,14 +95,14 @@ similar_pairs = Table(
     "similar_pairs", metadata,
     Column("scan_id", Integer, ForeignKey("scans.id"), nullable=False, index=True),
     Column("file_a", Integer, ForeignKey("files.id"), primary_key=True),
-    Column("file_b", Integer, ForeignKey("files.id"), primary_key=True),
+    Column("file_b", Integer, ForeignKey("files.id"), primary_key=True, index=True),
     Column("cosine", Float, nullable=False),
 )
 
 actions = Table(
     "actions", metadata,
     Column("id", Integer, primary_key=True),
-    Column("file_id", Integer, ForeignKey("files.id"), nullable=False),
+    Column("file_id", Integer, ForeignKey("files.id"), nullable=False, index=True),
     Column("from_path", Text, nullable=False),
     Column("to_path", Text, nullable=False),
     Column("done_at", DateTime, nullable=False),

@@ -1,5 +1,7 @@
 """Stage 1: inventory, size pre-filter, SHA-256, image facts, exact-duplicate groups.
 Stage 3: pHash for every readable image, near-duplicate groups.
+Stage 5: files unchanged since an earlier scan (same path, size, modified date) take their
+values from that scan instead of being read again.
 
 The scan is read-only: it opens files for reading and never changes the photos folder.
 """
@@ -16,9 +18,9 @@ from pixsift import config
 from pixsift.db import init_db
 from pixsift.imagefacts import image_phash, is_image, read_image_facts, sha256_file
 from pixsift.keeper import pick_keeper
-from pixsift.near import join_pairs, near_pairs
+from pixsift.near import from_bits, join_pairs, near_pairs
 from pixsift.progress import ScanStopped, ScanTracker
-from pixsift.store import save_scan
+from pixsift.store import earlier_rows, save_scan
 
 Progress = Callable[[str, int, int], None]  # (phase, done, total)
 
@@ -67,6 +69,23 @@ def walk_images(root: str, tracker: ScanTracker | None = None) -> list[FileInfo]
             if tracker:
                 tracker.found(path)
     return found
+
+
+def reuse_earlier(items: Iterable[FileInfo], earlier: dict) -> int:
+    """Copy sha256, facts and pHash from an earlier scan's row into every file whose size and
+    modified date are unchanged; mark it extra["reused"]. Returns how many files were reused.
+    A value the earlier scan did not have (e.g. pHash with Near off) stays empty and is read."""
+    reused = 0
+    for f in items:
+        row = earlier.get(f.path)
+        if (f.status != "ok" or row is None or row.size_bytes != f.size_bytes
+                or row.modified_at != f.modified_at):
+            continue
+        f.sha256, f.width, f.height, f.taken_at = row.sha256, row.width, row.height, row.taken_at
+        f.phash = from_bits(row.phash) if row.phash is not None else None
+        f.extra["reused"] = True
+        reused += 1
+    return reused
 
 
 def same_size_candidates(items: Iterable[FileInfo]) -> list[FileInfo]:
@@ -146,25 +165,27 @@ def _hash_step(items: list[FileInfo], progress: Progress | None,
                tracker: ScanTracker | None) -> list[FileInfo]:
     """SHA-256 for files that share a size (only these can be exact copies). Returns them."""
     candidates = same_size_candidates(items)
-    _run_parallel(_hash_one, candidates, "hash", progress, tracker)
+    _run_parallel(_hash_one, [f for f in candidates if not f.sha256], "hash", progress, tracker)
     return candidates
 
 
 def _facts_step(items: list[FileInfo], progress: Progress | None,
                 tracker: ScanTracker | None) -> None:
     # Facts for every readable file: the keeper rule (Stage 2) and Stage 3 both need them.
-    _run_parallel(_facts_one, [f for f in items if f.status == "ok"], "facts", progress, tracker)
+    todo = [f for f in items if f.status == "ok" and not f.extra.get("reused")]
+    _run_parallel(_facts_one, todo, "facts", progress, tracker)
 
 
 def _phash_step(items: list[FileInfo], progress: Progress | None,
                 tracker: ScanTracker | None) -> None:
     # pHash for every readable file (Stage 3): near duplicates need the full pixels.
-    _run_parallel(_phash_one, [f for f in items if f.status == "ok"], "phash", progress,
-                  tracker)
+    todo = [f for f in items if f.status == "ok" and f.phash is None]
+    _run_parallel(_phash_one, todo, "phash", progress, tracker)
 
 
 def run_scan(root: str, progress: Progress | None = None, engine=None,
-             tracker: ScanTracker | None = None, exact: bool = True, near: bool = True) -> int:
+             tracker: ScanTracker | None = None, exact: bool = True, near: bool = True,
+             reuse: bool = True) -> int:
     """Scan root, save everything to the database, return the new scan id.
 
     With a tracker, the scan reports per-folder progress and stops (ScanStopped) as soon as
@@ -172,6 +193,7 @@ def run_scan(root: str, progress: Progress | None = None, engine=None,
     exact / near switch the SHA-256 and pHash checks on or off. Both off is allowed: the scan
     then only lists files and reads their size and date (used before a CLIP-only run).
     A switched-off step is skipped and stores no seconds (None), so the report shows "off".
+    reuse=True takes values from earlier scans for unchanged files (False = full re-scan).
     """
     root = os.path.abspath(root)
     if not os.path.isdir(root):
@@ -187,6 +209,18 @@ def run_scan(root: str, progress: Progress | None = None, engine=None,
     items = walk_images(root, tracker)
     t1 = time.perf_counter()
 
+    reused = 0
+    if reuse:
+        if tracker:
+            tracker.check_stop()
+            tracker.set_phase("reuse")
+        if progress:
+            progress("reuse", 0, 0)
+        reused = reuse_earlier(items, earlier_rows(engine, root))
+        if tracker:
+            tracker.reused = reused
+    t1r = time.perf_counter()
+
     candidates = _hash_step(items, progress, tracker) if exact else []
     t2 = time.perf_counter()
     _facts_step(items, progress, tracker)
@@ -195,7 +229,8 @@ def run_scan(root: str, progress: Progress | None = None, engine=None,
         _phash_step(items, progress, tracker)
     t4 = time.perf_counter()
 
-    dupes = exact_groups(f for f in items if f.status == "ok")
+    # With Exact off, sha256 values reused from earlier scans (kept for CLIP) make no groups.
+    dupes = exact_groups(f for f in items if f.status == "ok") if exact else []
     similar = near_groups(items, dupes, config.NEAR_MAX_DISTANCE) if near else []
 
     if tracker:
@@ -205,21 +240,23 @@ def run_scan(root: str, progress: Progress | None = None, engine=None,
         "root": root, "started_at": started, "finished_at": datetime.now(),
         "files_seen": len(items), "bytes_seen": sum(f.size_bytes for f in items),
         "files_hashed": len(candidates),
-        "seconds_inventory": t1 - t0, "seconds_hash": t2 - t1 if exact else None,
+        "files_reused": reused if reuse else None,
+        "seconds_reuse": t1r - t1 if reuse else None,
+        "seconds_inventory": t1 - t0, "seconds_hash": t2 - t1r if exact else None,
         "seconds_facts": t3 - t2, "seconds_phash": t4 - t3 if near else None,
     }
     return save_scan(engine, scan_row, items, {"exact": dupes, "near": similar})
 
 
-def start_background_scan(root: str, engine, exact: bool = True,
-                          near: bool = True) -> ScanTracker:
+def start_background_scan(root: str, engine, exact: bool = True, near: bool = True,
+                          reuse: bool = True) -> ScanTracker:
     """Run a scan on a background thread (for the UI). Watch or stop it through the tracker."""
     tracker = ScanTracker(root, steps={"hash": exact, "phash": near})
 
     def work():
         try:
             tracker.finish("done", scan_id=run_scan(root, engine=engine, tracker=tracker,
-                                                    exact=exact, near=near))
+                                                    exact=exact, near=near, reuse=reuse))
         except ScanStopped:
             tracker.finish("stopped")
         except Exception as exc:  # shown in the UI, never swallowed

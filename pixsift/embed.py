@@ -33,6 +33,28 @@ def plan_embed(rows, have: set[str]) -> list:
     return todo
 
 
+def clip_progress(rows, have: set[str]) -> tuple[int, int]:
+    """(done, total) images CLIP needs for a scan: done = unique sha256 that already have a
+    vector, total = done + what plan_embed would still read. Shows whether a run resumes."""
+    done = len({r.sha256 for r in rows if r.sha256 and r.sha256 in have})
+    return done, done + len(plan_embed(rows, have))
+
+
+def _scan_rows(engine, scan_id: int) -> tuple[list, set[str]]:
+    """The scan's readable files and the sha256 values that already have a vector."""
+    with engine.connect() as conn:
+        rows = conn.execute(select(files.c.id, files.c.path, files.c.sha256).where(
+            files.c.scan_id == scan_id, files.c.status == "ok")).all()
+        have = set(conn.execute(select(embeddings.c.sha256).where(
+            embeddings.c.model == config.CLIP_MODEL_NAME)).scalars())
+    return rows, have
+
+
+def embed_status(engine, scan_id: int) -> tuple[int, int]:
+    """(done, total) for the Scan page: nothing done, part done (resume) or all done."""
+    return clip_progress(*_scan_rows(engine, scan_id))
+
+
 def _read_one(row, preprocess, have: set[str]):
     """(row, sha256, tensor or None, error or None). Runs on a reader thread."""
     try:
@@ -103,13 +125,10 @@ def run_embed(engine, scan_id: int, tracker: ScanTracker | None = None,
 
     t0 = time.perf_counter()
     _, preprocess, _, _ = load_model()
-    with engine.connect() as conn:
-        rows = conn.execute(select(files.c.id, files.c.path, files.c.sha256).where(
-            files.c.scan_id == scan_id, files.c.status == "ok")).all()
-        have = set(conn.execute(select(embeddings.c.sha256).where(
-            embeddings.c.model == config.CLIP_MODEL_NAME)).scalars())
+    rows, have = _scan_rows(engine, scan_id)
     todo = plan_embed(rows, have)
     if tracker:
+        tracker.resumed_from = clip_progress(rows, have)[0]
         tracker.plan("embed", [r.path for r in todo])
 
     batch, read_wait, since_save, stopped = _Batch(), 0.0, 0, False

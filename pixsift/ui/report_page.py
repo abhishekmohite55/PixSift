@@ -48,6 +48,9 @@ def show():
         st.write((f"Size filter skipped {skipped:.1%} of files "
                   f"(only {r['files_hashed']:,} needed hashing). " if skipped is not None
                   else "Exact check (SHA-256) was off for this scan. ")
+                 + (f"Taken from earlier scans (unchanged, not read again): "
+                    f"{r['files_reused']:,}. " if r["files_reused"] is not None
+                    else "Full scan (every file read). ")
                  + f"Unreadable: {r['unreadable']:,}. Quarantined: {r['quarantined']:,}.")
         st.markdown("**Seconds per step**")
         st.dataframe([{"Step": k, "Seconds": str(v)} for k, v in r["seconds"].items()],

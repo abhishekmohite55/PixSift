@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 PHASE_LABELS = {
     "inventory": "Listing files",
+    "reuse": "Taking unchanged files from earlier scans",
     "hash": "Hashing same-size files",
     "facts": "Reading image size and date",
     "phash": "Fingerprinting images (pHash)",
@@ -70,6 +71,8 @@ class ScanTracker:
     finished: float | None = None
     folders: dict[str, FolderCount] = field(default_factory=dict)
     steps: dict[str, bool] = field(default_factory=dict)  # {"hash": on?, "phash": on?}
+    reused: int = 0  # scan: files taken from earlier scans
+    resumed_from: int = 0  # CLIP: images that already had a vector when the run started
     _stop: threading.Event = field(default_factory=threading.Event, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -196,6 +199,8 @@ def folder_status(state: str, phase: str, count: FolderCount, is_current: bool) 
         return "Done" if finished else "Stopped"
     if phase == "inventory":
         return "Listing" if is_current else "Listed"
+    if phase == "reuse":
+        return "Listed"
     if phase == "hash":
         if count.hash_done < count.hash_total:
             return "Hashing" if count.hash_done else "Queued"
