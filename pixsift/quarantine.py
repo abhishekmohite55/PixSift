@@ -63,8 +63,9 @@ def _check_unchanged(row) -> None:
 
 def _check_before_move(kind: str, row, keeper_hash: str) -> str:
     """Refuse a file that changed since the scan; in exact groups it must also still match
-    the keeper byte for byte. Returns the file's SHA-256 for the manifest."""
-    if kind == "near":
+    the keeper byte for byte. Near and similar copies differ from the keeper, so for them the
+    file only has to be unchanged. Returns the file's SHA-256 for the manifest."""
+    if kind != "exact":
         _check_unchanged(row)
         return _file_hash(row)
     moved_hash = _file_hash(row)

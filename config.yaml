@@ -6,6 +6,7 @@ scan:
   hash_chunk_bytes: 1048576 # bytes read at a time while hashing (1 MB)
   exact_default: true # Scan page switch "Exact duplicates (SHA-256)" starts on
   near_default: true # Scan page switch "Near duplicates (pHash)" starts on
+  similar_default: false # Scan page switch "Similar shots (CLIP)" starts on (runs after the scan)
   workers: 8 # files processed at once; 1-2 for a slow USB hard disk, 8 on an SSD
 
 quarantine:
@@ -17,6 +18,23 @@ near:
   phash_decode_px: 256 # JPEGs are decoded at about this size for pHash (much faster)
   tune_pairs: 100 # pairs to label on the Tune near page
   tune_max_distance: 12 # pairs are sampled from distances 0..this
+
+clip: # Stage 4: CLIP image vectors for similar shots and text search
+  model: ViT-B-32
+  pretrained: laion2b_s34b_b79k # weights, downloaded once (about 600 MB)
+  device: auto # auto = GPU (cuda) if PyTorch sees one, else cpu
+  batch_size: 64 # images per GPU batch; lower it if the GPU runs out of memory
+  decode_px: 224 # JPEGs are decoded at about this size (much faster), CLIP looks at 224 px
+  commit_every: 512 # images per database save; a stopped or crashed run resumes from here
+
+similar:
+  min_cosine: 0.97 # strictness: a photo joins a Similar group if it is this alike (1.0 = looks identical) to the group's centre photo; the Review slider changes it
+  pair_floor: 0.90 # pairs at least this alike are stored after CLIP; the slider's lowest value
+  top_k: 20 # only the 20 closest photos of each photo are kept as pairs
+
+search:
+  results: 24 # photos shown per text search
+  check_top_n: 5 # "Right photo in the top 5?" check on the Search page
 
 review:
   thumbnail_px: 260             # tile thumbnails (about 2x tile_px, sharp on high-DPI screens)
@@ -40,3 +58,4 @@ files: # local files in the project folder (git-ignored)
   ui_state: ui_state.json # selected images per scan
   labels: labelled_pairs.json # Same / Different labels from Tune near, per scan
   thumbs_dir: .thumbs         # tile thumbnails, made once (safe to delete)
+  search_checks: search_checks.json # Yes / No answers to the 20-query check, per scan

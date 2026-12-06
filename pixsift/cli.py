@@ -1,7 +1,8 @@
-"""Command line: pixsift scan | ui | report | db-check."""
+"""Command line: pixsift scan | embed | ui | report | db-check."""
 import argparse
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 
@@ -14,6 +15,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("folder", help=r'any folder on any drive, e.g. "D:\Photos"')
     p_scan.add_argument("--no-exact", action="store_true", help="skip the SHA-256 exact check")
     p_scan.add_argument("--no-near", action="store_true", help="skip the pHash near check")
+    p_emb = sub.add_parser("embed", help="CLIP for a saved scan: similar shots + text search "
+                                         "(resumes where a stopped run left off)")
+    p_emb.add_argument("--scan-id", type=int, help="default: latest scan")
     sub.add_parser("ui", help="open the review app in your browser")
     p_rep = sub.add_parser("report", help="print the numbers for a scan")
     p_rep.add_argument("--scan-id", type=int, help="default: latest scan")
@@ -65,9 +69,37 @@ def cmd_scan(engine, args) -> int:
     if args.no_exact and args.no_near:
         print("Nothing to do: --no-exact and --no-near switch off both checks.")
         return 1
-    scan_id = run_scan(args.folder, progress=show, engine=engine,
-                       exact=not args.no_exact, near=not args.no_near)
+    try:
+        scan_id = run_scan(args.folder, progress=show, engine=engine,
+                           exact=not args.no_exact, near=not args.no_near)
+    except (NotADirectoryError, ValueError) as exc:
+        print(f"Cannot scan: {exc}")
+        return 1
     print()
+    print(format_report(scan_report(engine, scan_id)))
+    return 0
+
+
+def cmd_embed(engine, args) -> int:
+    from pixsift.embed import run_embed
+    from pixsift.report import format_report, latest_scan_id, scan_report
+
+    scan_id = args.scan_id or latest_scan_id(engine)
+    if scan_id is None:
+        print("No scans yet. Run: pixsift scan <folder>")
+        return 1
+    print(f"CLIP for scan #{scan_id} (first run downloads the model, about 600 MB) ...",
+          flush=True)
+    started = time.perf_counter()
+
+    def show(phase, done, total):
+        rate = done / (time.perf_counter() - started)
+        left = (total - done) / rate if rate else 0
+        print(f"\r{phase}: {done:,}/{total:,}  {rate:,.1f} images/s  about {left / 60:,.0f} min "
+              "left   ", end="", flush=True)
+
+    result = run_embed(engine, scan_id, progress=show)
+    print(f"\nSimilar groups: {result['similar_groups']:,}")
     print(format_report(scan_report(engine, scan_id)))
     return 0
 
@@ -94,6 +126,8 @@ def main(argv=None) -> int:
         return cmd_db_check(engine)
     if args.command == "scan":
         return cmd_scan(engine, args)
+    if args.command == "embed":
+        return cmd_embed(engine, args)
     if args.command == "report":
         return cmd_report(engine, args)
     return 1

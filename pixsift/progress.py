@@ -14,6 +14,8 @@ PHASE_LABELS = {
     "facts": "Reading image size and date",
     "phash": "Fingerprinting images (pHash)",
     "save": "Saving results to the database",
+    "embed": "CLIP: reading photos and making image vectors",
+    "similar": "CLIP: finding similar shots",
 }
 
 
@@ -30,6 +32,8 @@ class FolderCount:
     facts_done: int = 0
     phash_total: int = 0
     phash_done: int = 0
+    embed_total: int = 0
+    embed_done: int = 0
 
     def add(self, other: "FolderCount") -> None:
         self.images += other.images
@@ -39,6 +43,8 @@ class FolderCount:
         self.facts_done += other.facts_done
         self.phash_total += other.phash_total
         self.phash_done += other.phash_done
+        self.embed_total += other.embed_total
+        self.embed_done += other.embed_done
 
 
 @dataclass

@@ -3,11 +3,12 @@
 Read-only: files are opened for reading only.
 """
 import hashlib
+import io
 import os
 from datetime import datetime
 
 import imagehash
-from PIL import Image
+from PIL import Image, ImageOps
 
 from pixsift import config
 
@@ -58,3 +59,16 @@ def image_phash(path: str) -> int:
     with Image.open(path) as img:
         img.draft("RGB", (config.PHASH_DECODE_PX, config.PHASH_DECODE_PX))
         return int(str(imagehash.phash(img)), 16)
+
+
+def decode_small(data: bytes, px: int) -> Image.Image:
+    """Decode image bytes to an upright RGB image whose short side is about px (at least px
+    when the photo is that big). JPEGs decode at 1/2 to 1/8 size (draft), much faster."""
+    with Image.open(io.BytesIO(data)) as img:
+        img.draft("RGB", (px, px))
+        img = ImageOps.exif_transpose(img).convert("RGB")
+    scale = px / min(img.size)
+    if scale < 0.5:  # still big (PNG, HEIC): shrink so CLIP's own resize has little left to do
+        img = img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))),
+                         Image.Resampling.BILINEAR)
+    return img

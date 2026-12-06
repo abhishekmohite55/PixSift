@@ -4,13 +4,21 @@ import html
 import streamlit as st
 
 from pixsift import config
-from pixsift.ui import report_page, restore_page, review_page, scan_page, tune_page
+from pixsift.ui import (
+    report_page,
+    restore_page,
+    review_page,
+    scan_page,
+    search_page,
+    tune_page,
+)
 from pixsift.ui.common import (
     KINDS,
     REPORT,
     RESTORE,
     REVIEW,
     SCAN,
+    SEARCH,
     TUNE,
     get_engine,
     init_state,
@@ -48,7 +56,7 @@ with st.sidebar:
 def restore_from_address():
     """After a browser refresh, take step, scan, page and filters back from the page address."""
     q = st.query_params
-    if q.get("step") in (SCAN, REVIEW, RESTORE, TUNE, REPORT):
+    if q.get("step") in STEPS:
         ss.page = q["step"]
     for name, key in (("scan", "review_scan"), ("pageno", "page_no")):
         if q.get(name, "").isdigit():
@@ -61,6 +69,7 @@ def restore_from_address():
         ss.kind_filter = q["kind"]
 
 
+STEPS = [SCAN, REVIEW, RESTORE, TUNE, SEARCH, REPORT]
 # A step switcher instead of st.tabs: tabs cannot be switched from code (needed after a scan).
 if "restored" not in ss:
     ss.restored = True
@@ -70,7 +79,7 @@ for k, v in ss.pop("pending", {}).items():  # widget values set by the previous 
 ss.setdefault("page", SCAN)
 ss.setdefault("selected", set())  # file ids marked for quarantine, kept across pages
 with st.container(horizontal=True, horizontal_alignment="center", key="page_pills"):
-    page = st.pills("Step", [SCAN, REVIEW, RESTORE, TUNE, REPORT], key="page",
+    page = st.pills("Step", STEPS, key="page",
                     label_visibility="collapsed") or SCAN
 st.query_params["step"] = page
 if ss.get("flash"):
@@ -78,5 +87,5 @@ if ss.get("flash"):
     getattr(st, kind)(text)
 
 PAGES = {SCAN: scan_page, REVIEW: review_page, RESTORE: restore_page, TUNE: tune_page,
-         REPORT: report_page}
+         SEARCH: search_page, REPORT: report_page}
 PAGES[page].show()

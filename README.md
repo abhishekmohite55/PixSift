@@ -38,15 +38,19 @@ PixSift has two parts that run side by side on your PC:
 
 | File | Job |
 |---|---|
-| `pixsift/cli.py` | The `pixsift` command: `scan`, `ui`, `report`, `db-check` |
+| `pixsift/cli.py` | The `pixsift` command: `scan`, `embed`, `ui`, `report`, `db-check` |
 | `pixsift/ui/app.py` | The web app (Streamlit): page setup, step pills, sends each step to its page file |
-| `pixsift/ui/scan_page.py`, `review_page.py`, `restore_page.py`, `tune_page.py`, `report_page.py` | One file per step: Scan, Review duplicates, Quarantine & restore, Tune near, Report |
+| `pixsift/ui/scan_page.py`, `review_page.py`, `restore_page.py`, `tune_page.py`, `search_page.py`, `report_page.py` | One file per step: Scan, Review duplicates, Quarantine & restore, Tune near, Search, Report |
 | `pixsift/ui/common.py` | Helpers every page uses: database engine, thumbnails, scans, labels |
 | `pixsift/ui/style.py` | The app's CSS (one colour ramp and one accent) |
 | `pixsift/tiles.py` | Clickable image tiles on the Review page |
 | `pixsift/scan.py` | The scan pipeline: list files, size filter, then hash, facts and pHash steps, exact and near groups |
 | `pixsift/imagefacts.py` | Reads one file: is it an image, SHA-256, width/height/EXIF date, pHash |
-| `pixsift/store.py` | Saves a finished scan: the scan row, its files and its groups |
+| `pixsift/store.py` | Saves a finished scan (scan row, files, groups) and CLIP results (vectors, similar groups, timings) |
+| `pixsift/clip.py` | CLIP ViT-B/32: loads the model once, turns images and text into vectors |
+| `pixsift/embed.py` | CLIP run on a saved scan: reads each photo once, GPU batches, saves every 512, resumes |
+| `pixsift/similar.py` | Similar shots: scored pairs by cosine, groups around a centre photo (no chaining), slider regroup |
+| `pixsift/search.py` | Text search over a scan, and the saved query checks |
 | `pixsift/near.py` | Near duplicates: pHash distance, matching pairs, grouping, pair sampling and the threshold table |
 | `pixsift/progress.py` | Live scan progress per folder (the cards) and the Stop switch |
 | `pixsift/drives.py` | Drive list, folder list, breadcrumb path, image count per folder |
@@ -125,11 +129,19 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 
 (In Command Prompt instead of PowerShell, the command is `.venv\Scripts\activate.bat`.)
 
-**Step 4. Install PixSift and its libraries.**
+**Step 4. Install PixSift and its libraries.** First PyTorch with GPU support (for CLIP), then
+PixSift. Keep this order: on Windows, plain `pip install torch` gives a CPU-only build.
 
 ```powershell
+pip install "torch<2.15" torchvision --index-url https://download.pytorch.org/whl/cu126
 pip install -e ".[dev]"
+python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
 ```
+
+The first line downloads about 2.5 GB. Why CUDA 12.6: newer CUDA builds of PyTorch dropped the
+GTX 10xx (Pascal) GPUs, and CUDA 12.6 builds stop at PyTorch 2.15. The last line should print
+`True NVIDIA GeForce GTX 1050 Ti`. `False` means CLIP will run on the CPU (much slower): update
+the NVIDIA driver and run the first line again.
 
 Expected: ends with `Successfully installed ... pixsift-0.2.0 ...`. The `-e` means the
 `pixsift` command always runs the code in this folder, so code changes need no reinstall.
@@ -317,10 +329,40 @@ many labelled pairs would count as near and the precision (share that really are
 Pick the largest distance with a precision you trust, set it in
 `config.yaml` (`near.max_distance`), and re-scan.
 
+### Similar shots + text search (CLIP), on the Scan tab
+
+Switch on **Similar shots (CLIP)** before scanning, or open **Similar shots + text search (CLIP)
+for a saved scan** and press **Run CLIP on this scan**. PixSift reads each unique photo once,
+makes its CLIP vector on the GPU and then builds Similar groups. The bar shows images/s and the
+time left. **Stop CLIP** keeps what is done; run it again and it carries on. The first run
+downloads the model (about 600 MB). A photo already done in any scan is never read again.
+
+### Review duplicates: Similar
+
+**Show: Similar** lists groups of different shots of the same moment (bursts, same scene). The
+title shows the lowest score in the group (1.00 = look identical). Pick extras by hand; the
+keeper is the highest resolution. Similar groups are not counted as reclaimable duplicates.
+
+How the score works: CLIP turns each photo into a list of 512 numbers (its fingerprint), stored
+once. The score of two photos is the cosine of their fingerprints, from 0 (unrelated) to 1 (look
+identical); bursts are about 0.95. After CLIP, every pair scoring at least `similar.pair_floor`
+(0.90) is stored. The **Similar strictness** slider (shown with Show: Similar) rebuilds the groups
+from those pairs in seconds, without CLIP: higher means fewer, tighter groups. Each group has a
+centre photo and every member must match the centre directly, so a long chain of slightly
+different shots cannot become one big group. The value you set is saved in `config.yaml`.
+
+### Search tab
+
+Type what is in the photo (for example "sunset at the beach"). The best 24 photos of the chosen
+scan show, best first, with their score. 🔍 opens a preview. For the 20-query check, press **Yes**
+or **No** for "Right photo in the top 5?". Answers are saved in `search_checks.json` (local, not in
+git) and the tally shows under the results and on the Report tab.
+
 ### Report tab
 
-Images, GB scanned, exact and near groups, GB reclaimable, pHash precision at the threshold in use
-(once pairs are labelled), seconds per step, unreadable files.
+Images, GB scanned, exact, near and similar groups, GB reclaimable (exact + near), pHash precision
+at the threshold in use (once pairs are labelled), CLIP images/s with the time spent waiting for
+files versus on the GPU, text-search hits, seconds per step, unreadable files.
 
 ### Where do quarantined files go?
 
@@ -334,8 +376,8 @@ Example: scan `D:\Photos`, quarantine `D:\Photos\2019\Goa\IMG_1.jpg` and it goes
 - The scan only reads files. Stop during a scan saves nothing and changes nothing.
 - Before each move, PixSift re-hashes the file and the keeper. If anything changed since the scan,
   it stops and moves nothing more (re-scan first). In exact groups the file must still be
-  byte-identical to the keeper. In near groups (not identical by design) its size and modified
-  time must still match the scan.
+  byte-identical to the keeper. In near and similar groups (not identical by design) its size and
+  modified time must still match the scan.
 - The keeper can never be quarantined, so every group keeps one copy.
 - It never overwrites: not when moving into quarantine, not when restoring.
 
@@ -347,14 +389,16 @@ With the environment on (`.venv\Scripts\Activate.ps1`) and the database running:
 
 | Command | What it does | Expected output |
 |---|---|---|
-| `pixsift --help` | List the commands | `usage: pixsift [-h] {scan,ui,report,db-check} ...` |
+| `pixsift --help` | List the commands | `usage: pixsift [-h] {scan,embed,ui,report,db-check} ...` |
 | `pixsift db-check` | Connect, create or upgrade the tables | `Database OK: ...` |
 | `pixsift scan "D:\Photos"` | Scan a folder from the terminal (read-only) | Live counts per step, then the report |
 | `pixsift scan "D:\Photos" --no-near` | Same, exact check only (`--no-exact`: near check only) | Skipped step shows "off" |
+| `pixsift embed` | CLIP for the latest scan (`--scan-id 3` for scan 3): similar groups + search | Live images/s and minutes left, then the report |
 | `pixsift report` | Numbers for the latest scan | `Scan #N: ...`, images, groups, reclaimable GB, times |
 | `pixsift report --scan-id 3` | Numbers for scan 3 | Same, for that scan |
 | `pixsift ui` | Start the web app | `Local URL: http://localhost:8501` |
 
+`pixsift embed` saves every 512 images, so **Ctrl+C** loses little: run it again to carry on.
 The CLI scan has no Stop button. Press **Ctrl+C** to cancel it: nothing is saved, but it may take a while to exit while files already queued finish.
 Quarantine and restore are only in the web app, so you always see the photos first.
 
@@ -425,6 +469,9 @@ Two files in the project folder, read when PixSift starts:
   - `scan.workers` (4): files processed at once. 1-2 for a slow USB hard disk, 8 on an SSD.
   - `near.max_distance` (6): pHash bits two images may differ in and still be near copies.
     Choose it on the Tune near tab.
+  - `clip.batch_size` (64): images per GPU batch. Lower it if the GPU runs out of memory.
+  - `similar.min_cosine` (0.93): Similar strictness. Set it with the slider on Review
+    (Show: Similar); the slider writes it here.
   - `review.groups_per_page` (25), `review.thumbnail_px` (260), `review.preview_px` (1600),
     `live_scan.refresh_seconds` (1).
 

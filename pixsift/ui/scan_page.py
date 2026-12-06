@@ -1,4 +1,4 @@
-"""Scan step: drive + folder browser, scan switches, live progress, where hashes live."""
+"""Scan step: drive + folder browser, scan switches, live progress, CLIP runs, where hashes live."""
 import html
 import os
 
@@ -15,11 +15,12 @@ from pixsift.drives import (
     parent_folder,
     path_crumbs,
 )
+from pixsift.embed import start_background_embed
 from pixsift.folders import folder_explorer
 from pixsift.progress import PHASE_LABELS, FolderCard, fraction, relative_inside
 from pixsift.report import latest_scan_id, scan_report, storage_info
-from pixsift.scan import start_background_scan
-from pixsift.ui.common import REVIEW, get_engine
+from pixsift.scan import in_quarantine, start_background_scan
+from pixsift.ui.common import REVIEW, get_engine, pick_scan
 
 ss = st.session_state
 
@@ -31,6 +32,15 @@ def drive_labels(drives: tuple[str, ...]) -> dict[str, str]:
 
 def scan_running() -> bool:
     return ss.scan_job is not None and ss.scan_job.running
+
+
+def embed_running() -> bool:
+    return ss.embed_job is not None and ss.embed_job.running
+
+
+def start_embed(scan_id: int):
+    ss.embed_job = start_background_embed(scan_id, get_engine())
+    ss.embed_polling = True
 
 
 # ---------------------------------------------------------------- folder browser callbacks
@@ -57,6 +67,7 @@ def start_scan(folder: str):
     ss.root = folder
     ss.scan_job = start_background_scan(folder, get_engine(), exact=ss.check_exact,
                                         near=ss.check_near)
+    ss.similar_after = ss.check_similar  # the switch is not on screen while the scan runs
     ss.live_polling = True
     ss.card_root = folder
 
@@ -124,11 +135,22 @@ def scan_panel(subs: list[str]):
         st.toggle("Near duplicates (pHash)", key="check_near",
                   help="Same photo resized, re-compressed or lightly edited. Reads every image, "
                        "so it takes longer.")
-        none_on = not (ss.check_exact or ss.check_near)
+        ss.setdefault("check_similar", config.SIMILAR_DEFAULT)
+        st.toggle("Similar shots (CLIP)", key="check_similar",
+                  help="Bursts and the same scene, plus text search. Runs on the GPU after the "
+                       "scan, reading every image once more. Can be stopped and resumed.")
+        none_on = not (ss.check_exact or ss.check_near or ss.check_similar)
         if none_on:
             st.caption("Switch on at least one check.")
+        if embed_running():
+            st.caption("CLIP is running below; scan when it ends.")
+        quarantine = in_quarantine(ss.browse)
+        if quarantine:
+            st.caption(f"This is a quarantine folder ({config.QUARANTINE_DIR_NAME}). "
+                       "Scan the folder that holds it instead.")
         st.button("Scan this folder", type="primary", icon=":material/play_arrow:",
-                  width="stretch", on_click=start_scan, args=(ss.browse,), disabled=none_on)
+                  width="stretch", on_click=start_scan, args=(ss.browse,),
+                  disabled=none_on or embed_running() or quarantine)
 
 
 def card_html(card: FolderCard, steps: dict) -> str:
@@ -245,13 +267,73 @@ def live_scan_view():
 
     if not job.running and ss.live_polling:  # scan just ended: full rerun stops the refresh
         ss.live_polling = False
-        if job.scan_id:  # finished (a stopped scan saves nothing): jump to Review
+        if job.scan_id and ss.get("similar_after"):  # CLIP next, then Review
+            ss.last_scan, ss.similar_after = job.scan_id, False
+            start_embed(job.scan_id)
+        elif job.scan_id:  # finished (a stopped scan saves nothing): jump to Review
             ss.last_scan = job.scan_id
             r = scan_report(get_engine(), job.scan_id)
             ss.pending = {"page": REVIEW, "review_scan": job.scan_id, "page_no": 1}
             ss.flash = ("success", f"Scan #{job.scan_id} complete: {r['images']:,} images, "
                         f"{r['exact_groups']:,} exact + {r['near_groups']:,} near groups, "
                         f"{r['gb_reclaimable']} GB reclaimable.")
+        st.rerun(scope="app")
+
+
+def clip_panel():
+    """Run CLIP on a saved scan (similar shots + text search)."""
+    with st.expander("Similar shots + text search (CLIP) for a saved scan",
+                     expanded=embed_running() or ss.embed_job is not None):
+        if not embed_running():
+            scan_id = pick_scan("Scan", "embed_scan")
+            if scan_id:
+                st.button("Run CLIP on this scan", icon=":material/auto_awesome:",
+                          on_click=start_embed, args=(scan_id,), disabled=scan_running(),
+                          help="Reads each photo once (unique ones only) and makes its CLIP "
+                               "vector on the GPU. Stopped? Run again: it carries on.")
+        if ss.embed_job is not None:
+            refresh = config.SCAN_REFRESH_SECONDS if embed_running() else None
+            st.fragment(run_every=refresh)(live_embed_view)()
+
+
+def live_embed_view():
+    job = ss.embed_job
+    t = job.totals()
+    rate = t.embed_done / job.elapsed() if job.elapsed() else 0
+    left = (t.embed_total - t.embed_done) / rate / 60 if rate else 0
+    text = PHASE_LABELS.get(job.phase, job.phase)
+    if job.phase == "embed" and not t.embed_total and job.running:
+        text = "CLIP: loading the model (the first time downloads about 600 MB)…"
+    elif job.phase == "embed":
+        text += (f": {t.embed_done:,} / {t.embed_total:,}, {rate:,.1f} images/s, "
+                 f"about {left:,.0f} min left")
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.progress(1.0 if job.state == "done" else fraction(t.embed_done, t.embed_total),
+                    text=text)
+        if job.running:
+            st.button("Stop CLIP", icon=":material/stop_circle:", key="stop_embed",
+                      disabled=job.stop_requested, on_click=job.stop)
+    r = job.result or {}
+    if job.state == "done":
+        st.success(f"CLIP done in {job.elapsed():,.0f} s: {r.get('images_embedded', 0):,} new "
+                   f"vectors, {r.get('similar_groups', 0):,} similar groups. "
+                   "See **Review duplicates** (Similar) and **Search**.")
+    elif job.state == "stopped":
+        st.info(f"CLIP stopped. {r.get('images_embedded', 0):,} new vectors were saved; "
+                "run it again to carry on.")
+    elif job.state == "failed":
+        st.error(f"CLIP failed: {job.error}")
+    elif job.stop_requested:
+        st.warning("Stopping… saving the vectors made so far.")
+    elif job.running:
+        st.html(f'<div class="ps-now"><div class="ps-label">Reading in</div>'
+                f'<div class="ps-path">{html.escape(job.current_folder)}</div></div>')
+    if not job.running and ss.get("embed_polling"):  # just ended: full rerun stops the refresh
+        ss.embed_polling = False
+        if job.state == "done":
+            ss.pending = {"page": REVIEW, "review_scan": job.scan_id, "page_no": 1,
+                          "kind_filter": "Similar"}
+            ss.flash = ("success", f"CLIP done: {r.get('similar_groups', 0):,} similar groups.")
         st.rerun(scope="app")
 
 
@@ -319,4 +401,5 @@ def show():
         st.fragment(run_every=refresh)(live_scan_view)()
 
     st.divider()
+    clip_panel()
     storage_panel()

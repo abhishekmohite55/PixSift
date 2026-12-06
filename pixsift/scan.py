@@ -38,6 +38,13 @@ class FileInfo:
     extra: dict = field(default_factory=dict)
 
 
+def in_quarantine(path: str) -> bool:
+    """True if path is a quarantine folder or inside one. Scanning there would offer the
+    quarantined copies as duplicates and nest a quarantine folder inside the quarantine."""
+    parts = os.path.normcase(os.path.abspath(path)).split(os.sep)
+    return os.path.normcase(config.QUARANTINE_DIR_NAME) in parts
+
+
 def walk_images(root: str, tracker: ScanTracker | None = None) -> list[FileInfo]:
     """List every image under root (sub-folders too), skipping the quarantine folder."""
     found: list[FileInfo] = []
@@ -162,14 +169,15 @@ def run_scan(root: str, progress: Progress | None = None, engine=None,
 
     With a tracker, the scan reports per-folder progress and stops (ScanStopped) as soon as
     tracker.stop() is called. A stopped scan writes nothing to the database.
-    exact / near switch the SHA-256 and pHash checks on or off (at least one must be on).
+    exact / near switch the SHA-256 and pHash checks on or off. Both off is allowed: the scan
+    then only lists files and reads their size and date (used before a CLIP-only run).
     A switched-off step is skipped and stores no seconds (None), so the report shows "off".
     """
-    if not (exact or near):
-        raise ValueError("switch on at least one check: exact or near")
     root = os.path.abspath(root)
     if not os.path.isdir(root):
         raise NotADirectoryError(root)
+    if in_quarantine(root):
+        raise ValueError(f"{root} is a quarantine folder; scan the folder that holds it")
     engine = engine or init_db()
     started = datetime.now()
 

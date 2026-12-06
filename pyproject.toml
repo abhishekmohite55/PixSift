@@ -17,6 +17,11 @@ dependencies = [
     "python-dotenv>=1.0",
     "streamlit>=1.35",
     "psycopg[binary]>=3.1",
+    "pgvector>=0.3",
+    # Stage 4 (CLIP). Install torch first from the CUDA 12.6 index (see README): cu12.8+ builds
+    # dropped the GTX 10xx (Pascal) GPUs, and cu12.6 builds stop at 2.15.
+    "torch<2.15",
+    "open_clip_torch>=2.24",
 ]
 
 [project.optional-dependencies]
