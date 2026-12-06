@@ -39,6 +39,7 @@ WORKERS = _cfg["scan"]["workers"]
 EXACT_DEFAULT = _cfg["scan"]["exact_default"]
 NEAR_DEFAULT = _cfg["scan"]["near_default"]
 SIMILAR_DEFAULT = _cfg["scan"]["similar_default"]
+REUSE_DEFAULT = _cfg["scan"]["reuse_default"]
 
 QUARANTINE_DIR_NAME = _cfg["quarantine"]["dir_name"]
 MANIFEST_NAME = _cfg["quarantine"]["manifest_name"]

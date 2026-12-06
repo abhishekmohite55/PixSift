@@ -49,6 +49,7 @@ def scan_report(engine, scan_id: int) -> dict:
         "gb_reclaimable": round(sum(b for k, (_, b) in by_kind.items() if k != "similar") / GB,
                                 3),
         "files_hashed": s.files_hashed,
+        "files_reused": s.files_reused,  # None: full scan (or a scan from before Stage 5)
         "share_skipped_by_size_filter": skipped,
         "unreadable": status_counts.get("unreadable", 0),
         "quarantined": status_counts.get("quarantined", 0),
@@ -56,6 +57,7 @@ def scan_report(engine, scan_id: int) -> dict:
         "clip": clip_numbers(s),
         "seconds": {
             "inventory": round(s.seconds_inventory or 0, 1),
+            "reuse": seconds(s.seconds_reuse),
             "hash": seconds(s.seconds_hash),
             "image_facts": round(s.seconds_facts or 0, 1),
             "phash": seconds(s.seconds_phash),
@@ -94,6 +96,8 @@ def format_report(r: dict) -> str:
         f"Hashed: {r['files_hashed']:,}  (skipped by size filter: "
         f"{r['share_skipped_by_size_filter']:.1%})" if r["share_skipped_by_size_filter"] is not None
         else "Exact check (SHA-256): off",
+        f"Taken from earlier scans (unchanged): {r['files_reused']:,}"
+        if r["files_reused"] is not None else "Full scan (no earlier results reused)",
         f"Unreadable: {r['unreadable']:,}   Quarantined: {r['quarantined']:,}",
         clip_line(r),
         "Time: " + ", ".join(f"{k} {v}" if v == "off" else f"{k} {v}s" for k, v in sec.items()),

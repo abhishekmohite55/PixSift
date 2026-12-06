@@ -3,8 +3,10 @@ import html
 import os
 
 import streamlit as st
+from sqlalchemy import func, select
 
 from pixsift import config
+from pixsift.db import files, groups
 from pixsift.drives import (
     clean_path,
     count_images,
@@ -15,12 +17,13 @@ from pixsift.drives import (
     parent_folder,
     path_crumbs,
 )
-from pixsift.embed import start_background_embed
+from pixsift.embed import embed_status, start_background_embed
 from pixsift.folders import folder_explorer
 from pixsift.progress import PHASE_LABELS, FolderCard, fraction, relative_inside
 from pixsift.report import latest_scan_id, scan_report, storage_info
 from pixsift.scan import in_quarantine, start_background_scan
-from pixsift.ui.common import REVIEW, get_engine, pick_scan
+from pixsift.store import delete_scans
+from pixsift.ui.common import REVIEW, all_scans, get_engine, pick_scan
 
 ss = st.session_state
 
@@ -36,6 +39,12 @@ def scan_running() -> bool:
 
 def embed_running() -> bool:
     return ss.embed_job is not None and ss.embed_job.running
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def clip_status(scan_id: int, last_run: float | None) -> tuple[int, int]:
+    """(done, total) CLIP images for a scan; recomputed after each CLIP run ends."""
+    return embed_status(get_engine(), scan_id)
 
 
 def start_embed(scan_id: int):
@@ -66,7 +75,7 @@ def on_network_path():
 def start_scan(folder: str):
     ss.root = folder
     ss.scan_job = start_background_scan(folder, get_engine(), exact=ss.check_exact,
-                                        near=ss.check_near)
+                                        near=ss.check_near, reuse=not ss.full_rescan)
     ss.similar_after = ss.check_similar  # the switch is not on screen while the scan runs
     ss.live_polling = True
     ss.card_root = folder
@@ -139,6 +148,11 @@ def scan_panel(subs: list[str]):
         st.toggle("Similar shots (CLIP)", key="check_similar",
                   help="Bursts and the same scene, plus text search. Runs on the GPU after the "
                        "scan, reading every image once more. Can be stopped and resumed.")
+        ss.setdefault("full_rescan", not config.REUSE_DEFAULT)
+        st.toggle("Full re-scan (ignore earlier scans)", key="full_rescan",
+                  help="Off: files with the same path, size and date as in an earlier scan "
+                       "take their results from that scan and are not read again. On: every "
+                       "file is read again.")
         none_on = not (ss.check_exact or ss.check_near or ss.check_similar)
         if none_on:
             st.caption("Switch on at least one check.")
@@ -188,6 +202,8 @@ def live_scan_view():
 
     if job.phase == "inventory":
         frac, text = 0.0, f"{phase}: {totals.images:,} images found so far"
+    elif job.phase == "reuse":
+        frac, text = 0.0, f"{phase}…"
     elif job.phase == "hash":
         frac = fraction(totals.hash_done, totals.hash_total)
         text = f"{phase}: {totals.hash_done:,} / {totals.hash_total:,}"
@@ -206,7 +222,9 @@ def live_scan_view():
         st.progress(frac, text=text)
         if job.running:
             st.button("Stop scan", icon=":material/stop_circle:", key="stop_scan",
-                      disabled=job.stop_requested, on_click=job.stop)
+                      disabled=job.stop_requested, on_click=job.stop,
+                      help="A scan cannot be resumed: nothing is saved and the next scan "
+                           "starts over (unchanged files from earlier scans are still reused).")
 
     if job.state == "done":
         r = scan_report(get_engine(), job.scan_id)
@@ -215,7 +233,8 @@ def live_scan_view():
                    f"{r['gb_reclaimable']} GB "
                    "reclaimable. Open the **Review duplicates** tab.")
     elif job.state == "stopped":
-        st.info("Scan stopped. Nothing was saved and no file was changed.")
+        st.info("Scan stopped. Nothing was saved and no file was changed. A scan cannot be "
+                "resumed: the next scan starts over.")
     elif job.state == "failed":
         st.error(f"Scan failed: {job.error}")
     elif job.stop_requested:
@@ -226,6 +245,8 @@ def live_scan_view():
       <div class="ps-fact"><span class="ps-label">Images found</span><b>{totals.images:,}</b></div>
       <div class="ps-fact"><span class="ps-label">Folders with images</span>
         <b>{folders_with_images:,}</b></div>
+      <div class="ps-fact"><span class="ps-label">From earlier scans</span>
+        <b>{job.reused:,}</b></div>
       <div class="ps-fact"><span class="ps-label">Hashed</span>
         <b>{totals.hash_done:,} / {totals.hash_total:,}</b></div>
       <div class="ps-fact"><span class="ps-label">Size and date read</span>
@@ -287,10 +308,23 @@ def clip_panel():
         if not embed_running():
             scan_id = pick_scan("Scan", "embed_scan")
             if scan_id:
-                st.button("Run CLIP on this scan", icon=":material/auto_awesome:",
+                done, total = clip_status(scan_id, ss.embed_job.finished if ss.embed_job else 0)
+                if total and done >= total:
+                    st.caption(f"CLIP done for this scan ({total:,} images). Running again only "
+                               "rebuilds the similar groups; no photo is read.")
+                    label = "Run CLIP again"
+                elif done:
+                    st.caption(f"Can resume: {done:,} of {total:,} images already have a CLIP "
+                               f"vector (a stopped run, or shared with another scan). "
+                               f"{total - done:,} left.")
+                    label = "Resume CLIP"
+                else:
+                    label = "Run CLIP on this scan"
+                st.button(label, icon=":material/auto_awesome:",
                           on_click=start_embed, args=(scan_id,), disabled=scan_running(),
                           help="Reads each photo once (unique ones only) and makes its CLIP "
-                               "vector on the GPU. Stopped? Run again: it carries on.")
+                               "vector on the GPU. Can be stopped and resumed: vectors are "
+                               f"saved every {config.CLIP_COMMIT_EVERY} images.")
         if ss.embed_job is not None:
             refresh = config.SCAN_REFRESH_SECONDS if embed_running() else None
             st.fragment(run_every=refresh)(live_embed_view)()
@@ -307,6 +341,9 @@ def live_embed_view():
     elif job.phase == "embed":
         text += (f": {t.embed_done:,} / {t.embed_total:,}, {rate:,.1f} images/s, "
                  f"about {left:,.0f} min left")
+        if job.resumed_from:
+            text += (f" (resumed from {job.resumed_from:,} of "
+                     f"{job.resumed_from + t.embed_total:,})")
     with st.container(horizontal=True, vertical_alignment="center"):
         st.progress(1.0 if job.state == "done" else fraction(t.embed_done, t.embed_total),
                     text=text)
@@ -315,12 +352,15 @@ def live_embed_view():
                       disabled=job.stop_requested, on_click=job.stop)
     r = job.result or {}
     if job.state == "done":
-        st.success(f"CLIP done in {job.elapsed():,.0f} s: {r.get('images_embedded', 0):,} new "
+        resumed = (f"Resumed from {job.resumed_from:,} of {job.resumed_from + t.embed_total:,}. "
+                   if job.resumed_from else "")
+        st.success(f"{resumed}CLIP done in {job.elapsed():,.0f} s: "
+                   f"{r.get('images_embedded', 0):,} new "
                    f"vectors, {r.get('similar_groups', 0):,} similar groups. "
                    "See **Review duplicates** (Similar) and **Search**.")
     elif job.state == "stopped":
         st.info(f"CLIP stopped. {r.get('images_embedded', 0):,} new vectors were saved; "
-                "run it again to carry on.")
+                "press **Resume CLIP** to carry on from here.")
     elif job.state == "failed":
         st.error(f"CLIP failed: {job.error}")
     elif job.stop_requested:
@@ -335,6 +375,111 @@ def live_embed_view():
                           "kind_filter": "Similar"}
             ss.flash = ("success", f"CLIP done: {r.get('similar_groups', 0):,} similar groups.")
         st.rerun(scope="app")
+
+
+def scan_cards() -> list[dict]:
+    """One summary per saved scan for the Saved scans cards, newest first."""
+    with get_engine().connect() as conn:
+        by_kind: dict[int, dict] = {}
+        for scan_id, kind, n, freed in conn.execute(
+                select(groups.c.scan_id, groups.c.kind, func.count(),
+                       func.coalesce(func.sum(groups.c.reclaimable_bytes), 0))
+                .group_by(groups.c.scan_id, groups.c.kind)):
+            by_kind.setdefault(scan_id, {})[kind] = (n, freed)
+        in_q = dict(conn.execute(select(files.c.scan_id, func.count())
+                                 .where(files.c.status == "quarantined")
+                                 .group_by(files.c.scan_id)).all())
+    cards = []
+    for s in all_scans():
+        kinds = by_kind.get(s.id, {})
+        freed = sum(b for k, (_, b) in kinds.items() if k != "similar")
+        cards.append({"id": s.id, "root": s.root, "finished": s.finished_at,
+                      "images": s.files_seen or 0, "bytes": s.bytes_seen or 0,
+                      "exact": kinds.get("exact", (0, 0))[0],
+                      "near": kinds.get("near", (0, 0))[0],
+                      "similar": kinds.get("similar", (0, 0))[0],
+                      "reclaimable": freed, "clip": s.seconds_embed is not None,
+                      "reused": s.files_reused, "quarantined": in_q.get(s.id, 0)})
+    return cards
+
+
+def scan_card_html(c: dict) -> str:
+    gb = 1024 ** 3
+    if c["quarantined"]:
+        status = f'<span class="ps-status Stopped">{c["quarantined"]:,} in quarantine</span>'
+    elif ss.get("last_scan") == c["id"]:
+        status = '<span class="ps-status Hashing">Open in Review</span>'
+    else:
+        status = '<span class="ps-status Done">Can delete</span>'
+    finished = f'{c["finished"]:%d %b %Y, %H:%M}' if c["finished"] else "not finished"
+    reused = ("full scan" if c["reused"] is None else f'{c["reused"]:,} reused')
+    return f"""<div class="ps-card"><div class="ps-head">
+      <span class="ps-name">Scan #{c["id"]}</span>{status}</div>
+      <div class="ps-path">{html.escape(c["root"])}</div>
+      <div class="ps-big">{c["images"]:,} <small>images, {c["bytes"] / gb:,.1f} GB</small></div>
+      <div class="ps-row"><span>Finished</span><span>{finished}</span></div>
+      <div class="ps-row"><span>Groups: exact / near / similar</span>
+        <span>{c["exact"]:,} / {c["near"]:,} / {c["similar"]:,}</span></div>
+      <div class="ps-row"><span>Reclaimable</span><span>{c["reclaimable"] / gb:,.2f} GB</span></div>
+      <div class="ps-row"><span>CLIP</span><span>{"done" if c["clip"] else "not run"}</span></div>
+      <div class="ps-row"><span>Files</span><span>{reused}</span></div></div>"""
+
+
+@st.dialog("Delete scans?")
+def confirm_delete(scan_ids: list[int]):
+    st.write(f"Delete scan{'s' if len(scan_ids) > 1 else ''} "
+             f"{', '.join(f'#{i}' for i in scan_ids)} from the database?")
+    st.caption("This cannot be undone. Your photos and the quarantine folder are not touched, "
+               "and CLIP vectors are kept for other scans. A scan with files still in "
+               "quarantine is skipped (the Restore page needs it). Later scans can no longer "
+               "take unchanged files from a deleted scan.")
+    if ss.get("deleting"):
+        bar = st.progress(0.0, text="Starting…")
+
+        def show(position, count, scan_id, step):
+            bar.progress((position - 1) / count,
+                         text=f"Deleting scan {position} of {count}: #{scan_id}, {step}…")
+
+        deleted, refused = delete_scans(get_engine(), scan_ids, progress=show)
+        bar.progress(1.0, text="Done")
+        st.cache_data.clear()  # cached groups, CLIP status, drive lists
+        for key in [k for k in ss if str(k).startswith("del_pick_")]:
+            ss.pop(key)
+        ss.deleting = False
+        notes = [f"Scan #{i} kept: {why}." for i, why in refused.items()]
+        ss.flash = ("warning" if refused else "success",
+                    " ".join(([f"Deleted {len(deleted)} scan(s)."] if deleted else []) + notes))
+        st.rerun()
+    c1, c2 = st.columns(2)
+    c1.button("Delete", type="primary", icon=":material/delete:", width="stretch",
+              on_click=ss.update, kwargs={"deleting": True})
+    if c2.button("Cancel", width="stretch"):
+        st.rerun()
+
+
+def saved_scans_panel():
+    """Saved scans as cards; tick the ones to delete."""
+    with st.expander("Saved scans"):
+        cards = scan_cards()
+        if not cards:
+            st.caption("No saved scans yet.")
+            return
+        busy = scan_running() or embed_running()
+        if busy:
+            st.caption("Delete is off while a scan or CLIP run is going.")
+        cols = st.columns(3)
+        for i, c in enumerate(cards):
+            with cols[i % 3]:
+                st.html(scan_card_html(c))
+                st.checkbox("Select to delete", key=f"del_pick_{c['id']}",
+                            disabled=busy or bool(c["quarantined"]),
+                            help="Restore its quarantined files first" if c["quarantined"]
+                            else None)
+        picked = [c["id"] for c in cards if ss.get(f"del_pick_{c['id']}")]
+        if st.button(f"Delete selected ({len(picked)})", icon=":material/delete:",
+                     disabled=busy or not picked):
+            ss.deleting = False
+            confirm_delete(sorted(picked))
 
 
 def storage_panel():
@@ -402,4 +547,5 @@ def show():
 
     st.divider()
     clip_panel()
+    saved_scans_panel()
     storage_panel()

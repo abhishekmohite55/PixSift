@@ -1,4 +1,4 @@
-"""Command line: pixsift scan | embed | ui | report | db-check."""
+"""Command line: pixsift scan | embed | ui | report | delete-scan | db-check."""
 import argparse
 import subprocess
 import sys
@@ -15,12 +15,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("folder", help=r'any folder on any drive, e.g. "D:\Photos"')
     p_scan.add_argument("--no-exact", action="store_true", help="skip the SHA-256 exact check")
     p_scan.add_argument("--no-near", action="store_true", help="skip the pHash near check")
+    p_scan.add_argument("--full", action="store_true",
+                        help="read every file again (default: unchanged files take their "
+                             "results from earlier scans)")
     p_emb = sub.add_parser("embed", help="CLIP for a saved scan: similar shots + text search "
                                          "(resumes where a stopped run left off)")
     p_emb.add_argument("--scan-id", type=int, help="default: latest scan")
     sub.add_parser("ui", help="open the review app in your browser")
     p_rep = sub.add_parser("report", help="print the numbers for a scan")
     p_rep.add_argument("--scan-id", type=int, help="default: latest scan")
+    p_del = sub.add_parser("delete-scan", help="delete saved scans from the database (photos, "
+                                               "quarantine and CLIP vectors are kept)")
+    p_del.add_argument("scan_ids", type=int, nargs="+", metavar="ID")
     sub.add_parser("db-check", help="check the database connection and create/upgrade tables")
     return parser
 
@@ -54,6 +60,7 @@ def cmd_db_check(engine) -> int:
 
 
 def cmd_scan(engine, args) -> int:
+    from pixsift import config
     from pixsift.report import format_report, scan_report
     from pixsift.scan import run_scan
 
@@ -71,7 +78,8 @@ def cmd_scan(engine, args) -> int:
         return 1
     try:
         scan_id = run_scan(args.folder, progress=show, engine=engine,
-                           exact=not args.no_exact, near=not args.no_near)
+                           exact=not args.no_exact, near=not args.no_near,
+                           reuse=config.REUSE_DEFAULT and not args.full)
     except (NotADirectoryError, ValueError) as exc:
         print(f"Cannot scan: {exc}")
         return 1
@@ -81,13 +89,20 @@ def cmd_scan(engine, args) -> int:
 
 
 def cmd_embed(engine, args) -> int:
-    from pixsift.embed import run_embed
+    from pixsift.embed import embed_status, run_embed
     from pixsift.report import format_report, latest_scan_id, scan_report
 
     scan_id = args.scan_id or latest_scan_id(engine)
     if scan_id is None:
         print("No scans yet. Run: pixsift scan <folder>")
         return 1
+    done, total = embed_status(engine, scan_id)
+    if total and done >= total:
+        print(f"CLIP already done for scan #{scan_id} ({total:,} images); rebuilding similar "
+              "groups only.")
+    elif done:
+        print(f"Resuming CLIP for scan #{scan_id}: {done:,} of {total:,} images already have a "
+              f"vector, {total - done:,} left.")
     print(f"CLIP for scan #{scan_id} (first run downloads the model, about 600 MB) ...",
           flush=True)
     started = time.perf_counter()
@@ -115,6 +130,24 @@ def cmd_report(engine, args) -> int:
     return 0
 
 
+def cmd_delete_scan(engine, args) -> int:
+    from pixsift.store import delete_scans
+
+    ids = sorted(set(args.scan_ids))
+    answer = input(f"Delete scan(s) {', '.join(f'#{i}' for i in ids)} from the database? "
+                   "This cannot be undone. Photos, quarantine and CLIP vectors are kept. "
+                   "Type yes: ")
+    if answer.strip().lower() != "yes":
+        print("Nothing deleted.")
+        return 1
+    deleted, refused = delete_scans(engine, ids)
+    for scan_id in deleted:
+        print(f"Deleted scan #{scan_id}")
+    for scan_id, why in refused.items():
+        print(f"Kept scan #{scan_id}: {why}")
+    return 1 if refused else 0
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "ui":
@@ -130,6 +163,8 @@ def main(argv=None) -> int:
         return cmd_embed(engine, args)
     if args.command == "report":
         return cmd_report(engine, args)
+    if args.command == "delete-scan":
+        return cmd_delete_scan(engine, args)
     return 1
 
 

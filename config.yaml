@@ -7,6 +7,7 @@ scan:
   exact_default: true # Scan page switch "Exact duplicates (SHA-256)" starts on
   near_default: true # Scan page switch "Near duplicates (pHash)" starts on
   similar_default: false # Scan page switch "Similar shots (CLIP)" starts on (runs after the scan)
+  reuse_default: true # re-use results of earlier scans for files with the same path, size and date (off = "Full re-scan")
   workers: 8 # files processed at once; 1-2 for a slow USB hard disk, 8 on an SSD
 
 quarantine:
@@ -28,7 +29,7 @@ clip: # Stage 4: CLIP image vectors for similar shots and text search
   commit_every: 512 # images per database save; a stopped or crashed run resumes from here
 
 similar:
-  min_cosine: 0.97 # strictness: a photo joins a Similar group if it is this alike (1.0 = looks identical) to the group's centre photo; the Review slider changes it
+  min_cosine: 0.98 # strictness: a photo joins a Similar group if it is this alike (1.0 = looks identical) to the group's centre photo; the Review slider changes it
   pair_floor: 0.90 # pairs at least this alike are stored after CLIP; the slider's lowest value
   top_k: 20 # only the 20 closest photos of each photo are kept as pairs
 

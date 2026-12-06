@@ -71,6 +71,10 @@ PixSift has two parts that run side by side on your PC:
 
 1. **List files.** Walk the folder and all sub-folders. Keep jpg, jpeg, png, webp, heic, bmp and
    gif. Skip `_pixsift_quarantine`. Record path, size and modified date.
+1b. **Reuse (re-scans).** A file with the same path, size and modified date as in an earlier
+   scan takes its hash, image facts and pHash from that scan and is not read again. Only new
+   and changed files are read. Switch on **Full re-scan** (or `pixsift scan --full`) to read
+   every file again. Default in `config.yaml`: `scan.reuse_default`.
 2. **Size filter.** Only files that share their size with another file can be exact copies, so
    only those are hashed. A file with a unique size gets no hash in this stage.
 3. **Hash.** SHA-256 of each same-size file, several files at a time (`scan.workers` in `config.yaml`).
@@ -279,8 +283,14 @@ Run it from `F:\PixSift`, so Streamlit finds the theme in `.streamlit\config.tom
      *Listing / Listed → Queued / Hashing / Hashed → Reading / Done*, or *Stopped*. The amber card
      is the one being worked on. Press **Open** on a card to see its sub-folders; click the path
      above the cards to go back up.
-   - **Stop scan** ends the scan within a moment. A stopped scan saves nothing.
-5. **Where are the hashes stored?** The panel at the bottom of the Scan tab shows the storage
+   - **Stop scan** ends the scan within a moment. A stopped scan saves nothing and cannot be
+     resumed; the next scan starts over (unchanged files from earlier scans are still reused).
+5. **Saved scans** (expander on the Scan tab) shows one card per scan: folder, date, images and
+   GB, exact / near / similar groups, reclaimable GB, CLIP done or not. Tick **Select to delete**
+   on the cards and press **Delete selected** to remove them from the database (cannot be undone;
+   a progress bar shows each step). Photos, the quarantine folder
+   and CLIP vectors are kept. A scan with files still in quarantine is refused.
+6. **Where are the hashes stored?** The panel at the bottom of the Scan tab shows the storage
    (PostgreSQL 17 in container `pixsift-db`, `127.0.0.1:5433`, database `pixsift`, table `files`,
    column `sha256`), how many hashes are stored, and copy-ready commands to read or export them
    (see section 7).
@@ -334,7 +344,10 @@ Pick the largest distance with a precision you trust, set it in
 Switch on **Similar shots (CLIP)** before scanning, or open **Similar shots + text search (CLIP)
 for a saved scan** and press **Run CLIP on this scan**. PixSift reads each unique photo once,
 makes its CLIP vector on the GPU and then builds Similar groups. The bar shows images/s and the
-time left. **Stop CLIP** keeps what is done; run it again and it carries on. The first run
+time left. **Stop CLIP** keeps what is done. The box then says "Can resume: X of Y images
+already have a CLIP vector" and the button reads **Resume CLIP**; the progress bar shows
+"resumed from X of Y". When everything is done it says "CLIP done" and **Run CLIP again** only
+rebuilds the Similar groups. The first run
 downloads the model (about 600 MB). A photo already done in any scan is never read again.
 
 ### Review duplicates: Similar
@@ -389,16 +402,19 @@ With the environment on (`.venv\Scripts\Activate.ps1`) and the database running:
 
 | Command | What it does | Expected output |
 |---|---|---|
-| `pixsift --help` | List the commands | `usage: pixsift [-h] {scan,embed,ui,report,db-check} ...` |
+| `pixsift --help` | List the commands | `usage: pixsift [-h] {scan,embed,ui,report,delete-scan,db-check} ...` |
 | `pixsift db-check` | Connect, create or upgrade the tables | `Database OK: ...` |
 | `pixsift scan "D:\Photos"` | Scan a folder from the terminal (read-only) | Live counts per step, then the report |
 | `pixsift scan "D:\Photos" --no-near` | Same, exact check only (`--no-exact`: near check only) | Skipped step shows "off" |
+| `pixsift scan "D:\Photos" --full` | Read every file again (no reuse of earlier scans) | Report says "Full scan" |
+| `pixsift delete-scan 2 3` | Delete scans 2 and 3 from the database (asks; type `yes`) | `Deleted scan #2` or `Kept scan #3: ...` |
 | `pixsift embed` | CLIP for the latest scan (`--scan-id 3` for scan 3): similar groups + search | Live images/s and minutes left, then the report |
 | `pixsift report` | Numbers for the latest scan | `Scan #N: ...`, images, groups, reclaimable GB, times |
 | `pixsift report --scan-id 3` | Numbers for scan 3 | Same, for that scan |
 | `pixsift ui` | Start the web app | `Local URL: http://localhost:8501` |
 
-`pixsift embed` saves every 512 images, so **Ctrl+C** loses little: run it again to carry on.
+`pixsift embed` saves every 512 images, so **Ctrl+C** loses little: run it again to carry on
+(it prints "Resuming CLIP ...: X of Y images already have a vector").
 The CLI scan has no Stop button. Press **Ctrl+C** to cancel it: nothing is saved, but it may take a while to exit while files already queued finish.
 Quarantine and restore are only in the web app, so you always see the photos first.
 
