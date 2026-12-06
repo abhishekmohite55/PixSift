@@ -29,7 +29,7 @@ st.set_page_config(page_title="PixSift", page_icon=":material/photo_library:", l
 st.html(CSS)
 
 try:
-    engine = get_engine()
+    get_engine()
 except Exception as exc:
     st.error("PixSift cannot reach its database. Start Docker Desktop, then in the PixSift "
              "folder run `docker compose up -d --wait`, then refresh this page.")
@@ -43,14 +43,13 @@ init_state()
 with st.sidebar:
     st.html('<p class="ps-brand">PixSift</p>'
             '<p class="ps-sub">Finds duplicate photos and moves the extra copies to '
-            f'<code>{config.QUARANTINE_DIR_NAME}</code>. Never deletes; restore any time.</p>')
+            f'{config.QUARANTINE_DIR_NAME}. Never deletes; restore any time.</p>')
     st.divider()
     st.html('<div class="ps-label">Last folder scanned</div>')
     if ss.root:
         st.html(f'<div class="ps-path">{html.escape(ss.root)}</div>')
     else:
         st.caption("None yet in this session.")
-    st.caption(f"Database: {engine.dialect.name} at {engine.url.host}:{engine.url.port}")
 
 
 def restore_from_address():

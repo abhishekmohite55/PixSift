@@ -18,17 +18,15 @@ CSS = """
 .grid { display: flex; flex-wrap: wrap; gap: 8px; }
 .tile { box-sizing: border-box; border: 2px solid transparent; border-radius: 8px; padding: 4px;
         cursor: pointer; position: relative; background: var(--ps-bg, #111214);
-        font-size: 12px; line-height: 16px; color: var(--ps-muted, #9A9893);
-        transition: border-color 120ms ease-out, background-color 120ms ease-out; }
-.tile:hover { border-color: var(--ps-line, #2B2E33); }
-.tile:focus-visible { outline: 2px solid var(--ps-accent, #E9A23B); outline-offset: 2px; }
+        font-size: 12px; line-height: 16px; color: var(--ps-muted, #9A9893); }
+.tile:focus-visible { outline: 2px solid var(--ps-text, #E8E6E1); outline-offset: 2px; }
 .tile.sel { border-color: var(--ps-bad, #D9776F); }
 .tile.done { cursor: default; opacity: 0.5; }
 .tile img { width: 100%; height: 96px; object-fit: contain; display: block;
-            background: #000; border-radius: 4px; transition: opacity 120ms ease-out; }
+            background: #000; border-radius: 2px; }  /* 8 outer - 4 padding - 2 border */
 .tile.sel img { opacity: 0.4; }
 .nopreview { height: 96px; display: flex; align-items: center; justify-content: center;
-             background: #000; border-radius: 4px; }
+             background: #000; border-radius: 2px; }
 .box { position: absolute; top: 8px; right: 8px; width: 20px; height: 20px; border-radius: 4px;
        box-sizing: border-box; border: 1.5px solid var(--ps-muted, #9A9893);
        background: rgba(17, 18, 20, 0.7); color: var(--ps-bg, #111214); font-size: 13px;
@@ -37,19 +35,23 @@ CSS = """
 .zoom { position: absolute; top: 76px; right: 8px; width: 24px; height: 24px; padding: 0;
         border-radius: 4px; border: 1px solid var(--ps-line, #2B2E33); cursor: zoom-in;
         background: rgba(17, 18, 20, 0.8); color: var(--ps-text, #E8E6E1); font-size: 13px; }
-.zoom:hover, .zoom:focus-visible { border-color: var(--ps-accent, #E9A23B); }
+.zoom:focus-visible { border-color: var(--ps-text, #E8E6E1); }
 .keep { position: absolute; top: 4px; left: 4px; padding: 2px 8px; border-radius: 4px 0 4px 0;
         background: var(--ps-accent, #E9A23B); color: #111214; font-size: 12px; font-weight: 500; }
 .state { margin-top: 4px; font-weight: 500; color: var(--ps-bad, #D9776F); }
 .state.qdone { color: var(--ps-muted, #9A9893); }
-.name { font-weight: 500; word-break: break-all; margin-top: 8px; color: var(--ps-text, #E8E6E1); }
+.name { display: flex; min-width: 0; font-weight: 500; margin-top: 8px; color: var(--ps-text, #E8E6E1); }
+.name .stem { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.name .ext { flex-shrink: 0; }
 .dir { word-break: break-all; }
 .info { font-variant-numeric: tabular-nums; }
 .restore { margin-top: 8px; font: inherit; padding: 4px 12px; cursor: pointer;
            border-radius: 8px; border: 1px solid var(--ps-line, #2B2E33);
            background: transparent; color: var(--ps-text, #E8E6E1); }
-.restore:hover { border-color: var(--ps-accent, #E9A23B); }
-@media (prefers-reduced-motion: reduce) { .tile, .tile img { transition: none; } }
+@media (hover: hover) and (pointer: fine) {
+  .tile:hover { border-color: var(--ps-line, #2B2E33); }
+  .zoom:hover, .restore:hover { border-color: var(--ps-text, #E8E6E1); }
+}
 """
 
 JS = """
@@ -89,7 +91,11 @@ export default function (component) {
     if (t.src) { const img = el('img'); img.src = t.src; img.alt = t.name; tile.appendChild(img); }
     else { tile.appendChild(el('div', 'nopreview', 'No preview')); }
     if (!t.quarantined) tile.appendChild(el('div', 'box', t.selected ? '✓' : ''));
-    tile.appendChild(el('div', 'name', t.name));
+    const name = el('div', 'name');  // ellipsis in the middle: the extension stays visible
+    const dot = t.name.lastIndexOf('.');
+    name.appendChild(el('span', 'stem', dot > 0 ? t.name.slice(0, dot) : t.name));
+    if (dot > 0) name.appendChild(el('span', 'ext', t.name.slice(dot)));
+    tile.appendChild(name);
     tile.appendChild(el('div', 'dir', t.folder));
     tile.appendChild(el('div', 'info', t.info));
     if (t.keeper) tile.appendChild(el('span', 'keep', 'Keep'));

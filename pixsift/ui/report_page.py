@@ -14,18 +14,17 @@ def show():
     scan_id = pick_scan("Scan", "report_scan")
     if scan_id:
         r = scan_report(get_engine(), scan_id)
-        c = st.columns(6)
-        c[0].metric("Images", f"{r['images']:,}", border=True)
-        c[1].metric("Scanned", f"{r['gb_scanned']} GB", border=True)
-        c[2].metric("Exact groups", f"{r['exact_groups']:,}", border=True,
-                    help=f"{r['gb_reclaimable_exact']} GB reclaimable")
-        c[3].metric("Near groups", f"{r['near_groups']:,}", border=True,
-                    help=f"{r['gb_reclaimable_near']} GB reclaimable")
-        c[4].metric("Similar groups", f"{r['similar_groups']:,}", border=True,
-                    help=f"{r['gb_reclaimable_similar']} GB if you keep one shot per group "
-                         "(not counted in Reclaimable)")
-        c[5].metric("Reclaimable", f"{r['gb_reclaimable']} GB", border=True,
-                    help="Exact + near copies")
+        # One answer first (how much can go), the other numbers small and neutral.
+        facts = (("Images", f"{r['images']:,}"), ("Scanned", f"{r['gb_scanned']} GB"),
+                 ("Exact groups", f"{r['exact_groups']:,}, {r['gb_reclaimable_exact']} GB"),
+                 ("Near groups", f"{r['near_groups']:,}, {r['gb_reclaimable_near']} GB"),
+                 ("Similar groups", f"{r['similar_groups']:,}, "
+                                    f"{r['gb_reclaimable_similar']} GB if one shot kept"))
+        st.html(f'<div class="ps-hero">{r["gb_reclaimable"]} GB</div>'
+                f'<p class="ps-lead">can go: {r["exact_groups"]:,} exact and '
+                f'{r["near_groups"]:,} near groups to review.</p><div class="ps-facts">'
+                + "".join(f'<div class="ps-fact"><span class="ps-label">{k}</span><b>{v}</b></div>'
+                          for k, v in facts) + "</div>")
         clip = r["clip"]
         if clip:
             st.write(f"CLIP: {clip['images']:,} images at **{clip['images_per_second']} "
@@ -59,5 +58,5 @@ def show():
             bad = conn.execute(select(files.c.path, files.c.error).where(
                 files.c.scan_id == scan_id, files.c.status == "unreadable")).all()
         if bad:
-            st.subheader("Unreadable files (listed, never skipped silently)")
+            st.subheader("Unreadable files")
             st.dataframe([dict(path=b.path, error=b.error) for b in bad], width="stretch")

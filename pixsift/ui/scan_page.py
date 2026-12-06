@@ -128,15 +128,14 @@ def folder_browser():
 
 
 def scan_panel(subs: list[str]):
-    with st.container(border=True):
+    with st.container(key="scan_box"):
         st.html('<div class="ps-label">Folder to scan</div>'
                 f'<div class="ps-path">{html.escape(ss.browse)}</div>')
         n_here = count_images(ss.browse, config.IMAGE_EXTENSIONS)
         c1, c2 = st.columns(2)
         c1.metric("Images right here", f"{n_here:,}")
         c2.metric("Sub-folders", f"{len(subs):,}")
-        st.caption("All sub-folders are included. The scan only reads files; "
-                   "nothing in this folder is changed.")
+        st.caption("Includes all sub-folders. Read only: nothing here is changed.")
         ss.setdefault("check_exact", config.EXACT_DEFAULT)
         ss.setdefault("check_near", config.NEAR_DEFAULT)
         st.toggle("Exact duplicates (SHA-256)", key="check_exact",
@@ -233,8 +232,7 @@ def live_scan_view():
                    f"{r['gb_reclaimable']} GB "
                    "reclaimable. Open the **Review duplicates** tab.")
     elif job.state == "stopped":
-        st.info("Scan stopped. Nothing was saved and no file was changed. A scan cannot be "
-                "resumed: the next scan starts over.")
+        st.info("Scan stopped. Nothing was saved or changed; the next scan starts over.")
     elif job.state == "failed":
         st.error(f"Scan failed: {job.error}")
     elif job.stop_requested:
@@ -310,17 +308,15 @@ def clip_panel():
             if scan_id:
                 done, total = clip_status(scan_id, ss.embed_job.finished if ss.embed_job else 0)
                 if total and done >= total:
-                    st.caption(f"CLIP done for this scan ({total:,} images). Running again only "
-                               "rebuilds the similar groups; no photo is read.")
+                    st.caption(f"CLIP done ({total:,} images). Running again only rebuilds "
+                               "the similar groups.")
                     label = "Run CLIP again"
                 elif done:
-                    st.caption(f"Can resume: {done:,} of {total:,} images already have a CLIP "
-                               f"vector (a stopped run, or shared with another scan). "
-                               f"{total - done:,} left.")
+                    st.caption(f"{done:,} of {total:,} images done, {total - done:,} left.")
                     label = "Resume CLIP"
                 else:
                     label = "Run CLIP on this scan"
-                st.button(label, icon=":material/auto_awesome:",
+                st.button(label, icon=":material/memory:",
                           on_click=start_embed, args=(scan_id,), disabled=scan_running(),
                           help="Reads each photo once (unique ones only) and makes its CLIP "
                                "vector on the GPU. Can be stopped and resumed: vectors are "
@@ -429,10 +425,8 @@ def scan_card_html(c: dict) -> str:
 def confirm_delete(scan_ids: list[int]):
     st.write(f"Delete scan{'s' if len(scan_ids) > 1 else ''} "
              f"{', '.join(f'#{i}' for i in scan_ids)} from the database?")
-    st.caption("This cannot be undone. Your photos and the quarantine folder are not touched, "
-               "and CLIP vectors are kept for other scans. A scan with files still in "
-               "quarantine is skipped (the Restore page needs it). Later scans can no longer "
-               "take unchanged files from a deleted scan.")
+    st.caption("Cannot be undone. Your photos and quarantine are not touched. A scan with "
+               "files still in quarantine is skipped.")
     if ss.get("deleting"):
         bar = st.progress(0.0, text="Starting…")
 
@@ -450,11 +444,12 @@ def confirm_delete(scan_ids: list[int]):
         ss.flash = ("warning" if refused else "success",
                     " ".join(([f"Deleted {len(deleted)} scan(s)."] if deleted else []) + notes))
         st.rerun()
-    c1, c2 = st.columns(2)
-    c1.button("Delete", type="primary", icon=":material/delete:", width="stretch",
-              on_click=ss.update, kwargs={"deleting": True})
-    if c2.button("Cancel", width="stretch"):
+    c1, _, c3 = st.columns([2, 1, 2])  # Cancel first; Delete kept apart and not amber
+    if c1.button("Cancel", width="stretch"):
         st.rerun()
+    c3.button(f"Delete {len(scan_ids)} scan{'s' if len(scan_ids) > 1 else ''}",
+              icon=":material/delete:", width="stretch", key="confirm_delete",
+              on_click=ss.update, kwargs={"deleting": True})
 
 
 def saved_scans_panel():
@@ -501,10 +496,8 @@ def storage_panel():
             <b>{in_scan}</b><span class="ps-label">{info['hashes_total']:,} across all scans</span>
           </div>
         </div>""")
-        st.caption(f"The data lives in the Docker volume `{config.DOCKER_VOLUME}`, so it survives "
-                   "`docker compose down` and restarts. Only files that share their size with "
-                   "another file are hashed (a file with a unique size cannot have an exact "
-                   "copy), so the other files have an empty `sha256` for now.")
+        st.caption(f"Kept in the Docker volume `{config.DOCKER_VOLUME}` across restarts. Only "
+                   "files that share their size with another file get a `sha256`.")
         with st.popover("How to read the hashes yourself"):
             sid = scan_id or "<scan id>"
             st.markdown("**1. Open a SQL prompt inside the database container** (PowerShell):")

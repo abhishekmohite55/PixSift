@@ -3,18 +3,18 @@
 [theme]
 base = "dark"
 primaryColor = "#E9A23B"
-backgroundColor = "#111214"
-secondaryBackgroundColor = "#1B1D20"
-textColor = "#E8E6E1"
-borderColor = "#2B2E33"
+backgroundColor = "#131210"
+secondaryBackgroundColor = "#1E1D1B"
+textColor = "#E9E6E2"
+borderColor = "#2F2E2C"
 showWidgetBorder = true
 baseRadius = "0.5rem"
 font = "IBM Plex Sans:https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap, sans-serif"
 codeFont = "IBM Plex Mono:https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap, monospace"
 
 [theme.sidebar]
-backgroundColor = "#0C0D0E"
-secondaryBackgroundColor = "#17181B"
+backgroundColor = "#0E0D0B"
+secondaryBackgroundColor = "#191816"
 
 [client]
 toolbarMode = "minimal"

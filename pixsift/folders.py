@@ -1,7 +1,7 @@
 """Windows-style folder grid (Streamlit components v2), used in two places:
 
 - "Choose folders" popup (Review): click to select (Ctrl/Shift-click for several),
-  double-click to open; the action bar marks folders "Delete from here" or "Keep here".
+  double-click to open; the action bar marks folders "Quarantine from here" or "Keep here".
 - Scan page folder browser (data.browse = true): no action bar, one click opens a folder.
 Text is set with textContent, never innerHTML, because folder names come from the user's disk.
 """
@@ -15,13 +15,11 @@ CSS = """
 .btn { font: inherit; padding: 4px 12px; border-radius: 8px; cursor: pointer;
        border: 1px solid var(--ps-line, #2B2E33); background: transparent;
        color: var(--ps-text, #E8E6E1); }
-.btn:hover:not(:disabled) { border-color: var(--ps-accent, #E9A23B); }
 .btn:disabled { opacity: 0.4; cursor: default; }
 .btn.dump { color: var(--ps-bad, #D9776F); }
 .btn.keep { color: var(--ps-accent, #E9A23B); }
 .crumb { font: inherit; background: none; border: none; padding: 2px 4px; cursor: pointer;
          color: var(--ps-muted, #9A9893); }
-.crumb:hover { color: var(--ps-text, #E8E6E1); text-decoration: underline; }
 .crumb.here { color: var(--ps-text, #E8E6E1); font-weight: 500; cursor: default;
               text-decoration: none; }
 .hint { color: var(--ps-muted, #9A9893); margin: 0 0 8px; }
@@ -29,9 +27,8 @@ CSS = """
         max-height: 420px; overflow-y: auto; }
 .f { position: relative; padding: 8px 4px; border-radius: 6px; text-align: center;
      border: 1px solid transparent; cursor: default; }
-.f:hover { background: rgba(255, 255, 255, 0.05); }
-.f.sel { background: rgba(233, 162, 59, 0.15); border-color: var(--ps-accent, #E9A23B); }
-.f:focus-visible { outline: 2px solid var(--ps-accent, #E9A23B); outline-offset: 1px; }
+.f.sel { background: rgba(255, 255, 255, 0.08); border-color: var(--ps-text, #E8E6E1); }
+.f:focus-visible { outline: 2px solid var(--ps-text, #E8E6E1); outline-offset: 1px; }
 .f svg { width: 64px; height: 52px; display: block; margin: 0 auto; }
 .name { margin-top: 4px; word-break: break-word; line-height: 16px; }
 .count { color: var(--ps-muted, #9A9893); font-size: 12px; }
@@ -42,6 +39,11 @@ CSS = """
 .badge.keep { background: var(--ps-accent, #E9A23B); }
 .badge.inherited { opacity: 0.45; }
 .empty { color: var(--ps-muted, #9A9893); padding: 24px 0; }
+@media (hover: hover) and (pointer: fine) {
+  .btn:hover:not(:disabled) { border-color: var(--ps-text, #E8E6E1); }
+  .crumb:hover { color: var(--ps-text, #E8E6E1); text-decoration: underline; }
+  .f:hover { background: rgba(255, 255, 255, 0.05); }
+}
 """
 
 JS = """
@@ -91,7 +93,7 @@ export default function (component) {
   // Action bar for the selected folders (not in browse mode)
   const info = el('span', 'count', 'Select folders, then mark them.');
   const mark = (choice) => () => setTriggerValue('mark', { paths: [...selected], choice });
-  const actions = data.browse ? [] : [button('btn dump', '🗑 Delete from here', mark('dump')),
+  const actions = data.browse ? [] : [button('btn dump', 'Quarantine from here', mark('dump')),
                                       button('btn keep', '★ Keep here', mark('keep')),
                                       button('btn', 'Clear mark', mark(''))];
   if (!data.browse) {
@@ -119,7 +121,7 @@ export default function (component) {
     if (mk) {
       const b = el('span', 'badge ' + mk + (f.own ? '' : ' inherited'),
                    mk === 'dump' ? '🗑' : '★');
-      b.title = (mk === 'dump' ? 'Delete from here' : 'Keep here')
+      b.title = (mk === 'dump' ? 'Quarantine from here' : 'Keep here')
                 + (f.own ? '' : ' (from parent)');
       t.appendChild(b);
     }

@@ -1,4 +1,4 @@
-"""Keeper rule (R5): copy in a "Keep here" folder, then not in a "Delete from here" folder,
+"""Keeper rule (R5): copy in a "Keep here" folder, then not in a "Quarantine from here" folder,
 then no copy suffix in the name, then highest resolution, largest file, oldest date.
 
 Near groups (Stage 3, owner 5 Dec 2026): highest resolution comes first, then the order above,
@@ -47,7 +47,7 @@ def subfolder_counts(paths, folder: str) -> list[tuple[str, int]]:
 def keeper_sort_key(f, choices=None, kind: str = "exact") -> tuple:
     pixels = (f.width or 0) * (f.height or 0)
     date = f.taken_at or f.modified_at or datetime.max
-    # Sort ascending: "Keep here" first, "Delete from here" last, plain name first,
+    # Sort ascending: "Keep here" first, "Quarantine from here" last, plain name first,
     # more pixels first, bigger file first, older date first, then path for ties.
     key = (CHOICE_RANK[folder_choice(f.path, choices or {})], has_copy_suffix(f.path),
            -pixels, -f.size_bytes, date, f.path)
