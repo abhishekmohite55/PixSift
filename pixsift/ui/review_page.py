@@ -76,10 +76,10 @@ def fd_mark(value):
 
 @st.dialog("Choose folders", width="large")
 def folder_dialog(root: str, paths: list[str]):
-    """Explorer-style folder grid: open folders, mark them Keep here / Delete from here, Save."""
+    """Explorer-style folder grid: open folders, mark them Keep here / Quarantine from here, Save."""
     draft, here = ss.fd_draft, ss.fd_at
-    st.caption("Mark bulk folders (WhatsApp, downloads) Delete from here and your sorted "
-               "folders Keep here. A sub-folder's mark beats its parent's.")
+    st.caption("Mark bulk folders (WhatsApp, downloads) Quarantine from here and your sorted "
+               "folders Keep here. A sub-folder’s mark beats its parent’s.")
     rel = os.path.relpath(here, root)
     parts = [] if rel == "." else rel.split(os.sep)
     crumbs = [{"name": root, "path": root}] + [
@@ -289,7 +289,7 @@ def strictness_slider(scan_id: int):
     st.slider("Similar strictness", min_value=float(config.SIMILAR_PAIR_FLOOR), max_value=0.99,
               step=0.01, value=float(config.SIMILAR_MIN_COSINE), key=f"sim_cut_{scan_id}",
               on_change=set_strictness, args=(scan_id,),
-              help="How alike a photo must be to its group's centre photo (1.00 = looks "
+              help="How alike a photo must be to its group’s centre photo (1.00 = looks "
                    "identical). Higher: fewer, tighter groups. Lower: more, looser groups.")
 
 
@@ -365,23 +365,27 @@ SKELETON = """<style>
 
 
 def show():
-    # Toolbar: scan, groups per page, filter, selection helpers
-    r1 = st.columns([3, 1, 1.4, 1.3, 1.5, 0.9], vertical_alignment="bottom")
-    with r1[0]:
+    # Toolbar row 1: what to show. Row 2, one line: folder marks left, selection helpers right.
+    r1 = st.container(horizontal=True, vertical_alignment="bottom")
+    with r1:
         scan_id = pick_scan("Scan", "review_scan")
     if scan_id:
         options = list(config.GROUPS_PER_PAGE_OPTIONS)
         per_default = {} if "per_page" in ss else {"index": options.index(config.GROUPS_PER_PAGE)}
-        per_page = r1[1].selectbox("Groups per page", options, key="per_page", **per_default)
+        per_page = r1.selectbox("Per page", options, key="per_page", width=96, **per_default)
         hide_default = {} if "hide_done" in ss else {"value": True}
         kind_default = {} if "kind_filter" in ss else {"default": "All"}
-        kind_name = r1[2].segmented_control("Show", list(KINDS), key="kind_filter",
-                                            help="Exact: byte-for-byte copies. Near: same "
-                                                 "photo resized, re-compressed or lightly "
-                                                 "edited (pHash). Similar: different shots of "
-                                                 "the same moment (CLIP).",
-                                            **kind_default) or "All"
-        r1[3].checkbox("Hide cleaned-up groups", key="hide_done", **hide_default)
+        kind_name = r1.segmented_control("Show", list(KINDS), key="kind_filter",
+                                         help="Exact: byte-for-byte copies. Near: same "
+                                              "photo resized, re-compressed or lightly "
+                                              "edited (pHash). Similar: different shots of "
+                                              "the same moment (CLIP).",
+                                         **kind_default) or "All"
+        r2 = st.container(horizontal=True, horizontal_alignment="distribute",
+                          vertical_alignment="center")
+        left = r2.container(horizontal=True, vertical_alignment="center", width="content")
+        tools = r2.container(horizontal=True, vertical_alignment="center", width="content")
+        tools.checkbox("Hide cleaned-up", key="hide_done", **hide_default)
         if KINDS[kind_name] == "similar":
             strictness_slider(scan_id)
         if ss.get("sel_scan") != scan_id:  # selection remembered per scan, across restarts
@@ -402,26 +406,24 @@ def show():
         root = next(r.root for r in all_scans() if r.id == scan_id)
         choices = load_folder_choices(root)
         n_keep = sum(c == KEEP for c in choices.values())
-        with st.container(horizontal=True, vertical_alignment="center"):
+        with left:
             if st.button("Choose folders…", icon=":material/folder:"):
                 ss.fd_draft, ss.fd_at = dict(choices), root
                 ss.fd_open = ss.get("fd_open", 0) + 1  # fresh widget keys each time it opens
                 folder_dialog(root, dup_paths)
-            st.caption(f"{len(choices) - n_keep} folders marked Delete from here, "
-                       f"{n_keep} marked Keep here")
+            st.caption(f"{n_keep} Keep, {len(choices) - n_keep} Quarantine")
 
         n_images = sum(len(ms) for _, ms in data)
         extra = sum(sum(m.status != "quarantined" for m in ms) - 1 for _, ms in data)
         reclaim = sum(g.reclaimable_bytes for g, _ in data)
-        st.markdown(f"### {extra:,} extra copies, up to {mb(reclaim)} to free\n"
-                    f"{len(data):,} groups, {n_images:,} images. Click a photo to mark it to "
-                    "move to quarantine; click again to undo. The amber Keep tab is the "
-                    "suggested copy to keep: Keep here folders first, Delete from here last, "
-                    "then the name without (1), "
-                    "then highest resolution. In Near and Similar groups the highest resolution "
-                    "wins first.")
+        st.markdown(f"### {extra:,} extra copies, up to {mb(reclaim)} to free")
+        st.caption(f"{len(data):,} groups, {n_images:,} images. Click a photo to mark it; "
+                   "the amber Keep tab is the suggested copy.",
+                   help="Suggested copy: Keep here folders first, Quarantine from here last, "
+                        "then the name without (1), then highest resolution. In Near and "
+                        "Similar groups the highest resolution wins first.")
 
-        if r1[4].button("Select suggested extras", help="On this page, Exact groups only: "
+        if tools.button("Select extras", help="On this page, Exact groups only: "
                         "marks every copy except the suggested keeper. Near and Similar groups "
                         "are never 100% the same, so pick those by hand."):
             for g, ms in shown:
@@ -432,7 +434,7 @@ def show():
                     keeper = pick_keeper(alive, choices, g.kind)
                     ss.selected |= {m.id for m in alive if m.id != keeper.id}
             st.rerun()
-        if r1[5].button("Clear selection", disabled=not ss.selected):
+        if tools.button("Clear selection", disabled=not ss.selected):
             ss.selected = set()
             st.rerun()
         review_grid(data, every_kind, scan_id, choices, per_page, kind_name)

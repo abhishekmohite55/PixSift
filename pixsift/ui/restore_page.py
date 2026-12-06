@@ -26,7 +26,7 @@ def show():
         if not errors:
             st.rerun()
     for a in rows[:200]:
-        with st.container(border=True):
+        with st.container(key=f"qrow_{a.id}"):
             c1, c2 = st.columns([5, 1], vertical_alignment="center")
             c1.html(f'<div class="ps-label">From, moved {a.done_at:%d %b %Y %H:%M}</div>'
                     f'<div class="ps-path">{html.escape(a.from_path)}</div>'
