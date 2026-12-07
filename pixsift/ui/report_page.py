@@ -5,7 +5,7 @@ from sqlalchemy import select
 from pixsift import config
 from pixsift.db import files
 from pixsift.near import threshold_table
-from pixsift.report import scan_report
+from pixsift.report import duration, scan_report
 from pixsift.search import load_checks
 from pixsift.ui.common import get_engine, load_labels, pick_scan
 
@@ -29,8 +29,8 @@ def show():
         if clip:
             st.write(f"CLIP: {clip['images']:,} images at **{clip['images_per_second']} "
                      f"images/s** (GPU alone {clip['gpu_images_per_second']} images/s). "
-                     f"Waited {clip['seconds_waiting_for_files']} s for files (disk + decode), "
-                     f"{clip['seconds_gpu']} s on the GPU. "
+                     f"Waited {duration(clip['seconds_waiting_for_files'])} for files "
+                     f"(disk + decode), {duration(clip['seconds_gpu'])} on the GPU. "
                      f"Images with vectors: {r['images_with_vectors']:,}.")
         checks = load_checks(scan_id)
         if checks:
@@ -51,8 +51,8 @@ def show():
                     f"{r['files_reused']:,}. " if r["files_reused"] is not None
                     else "Full scan (every file read). ")
                  + f"Unreadable: {r['unreadable']:,}. Quarantined: {r['quarantined']:,}.")
-        st.markdown("**Seconds per step**")
-        st.dataframe([{"Step": k, "Seconds": str(v)} for k, v in r["seconds"].items()],
+        st.markdown("**Time per step**")
+        st.dataframe([{"Step": k, "Time": v} for k, v in r["seconds"].items()],
                      hide_index=True)
         with get_engine().connect() as conn:
             bad = conn.execute(select(files.c.path, files.c.error).where(

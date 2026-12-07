@@ -20,7 +20,7 @@ from pixsift.drives import (
 from pixsift.embed import embed_status, start_background_embed
 from pixsift.folders import folder_explorer
 from pixsift.progress import PHASE_LABELS, FolderCard, fraction, relative_inside
-from pixsift.report import latest_scan_id, scan_report, storage_info
+from pixsift.report import duration, latest_scan_id, scan_report, storage_info
 from pixsift.scan import in_quarantine, start_background_scan
 from pixsift.store import delete_scans
 from pixsift.ui.common import REVIEW, all_scans, get_engine, pick_scan
@@ -227,7 +227,7 @@ def live_scan_view():
 
     if job.state == "done":
         r = scan_report(get_engine(), job.scan_id)
-        st.success(f"Scan #{job.scan_id} done in {job.elapsed():,.0f} s: {r['images']:,} images, "
+        st.success(f"Scan #{job.scan_id} done in {duration(job.elapsed())}: {r['images']:,} images, "
                    f"{r['exact_groups']:,} exact + {r['near_groups']:,} near groups, "
                    f"{r['gb_reclaimable']} GB "
                    "reclaimable. Open the **Review duplicates** tab.")
@@ -251,7 +251,7 @@ def live_scan_view():
         <b>{totals.facts_done:,} / {totals.facts_total:,}</b></div>
       <div class="ps-fact"><span class="ps-label">pHash done</span>
         <b>{totals.phash_done:,} / {totals.phash_total:,}</b></div>
-      <div class="ps-fact"><span class="ps-label">Time</span><b>{job.elapsed():,.0f} s</b></div>
+      <div class="ps-fact"><span class="ps-label">Time</span><b>{duration(job.elapsed())}</b></div>
     </div>""")
 
     if job.running:
@@ -350,7 +350,7 @@ def live_embed_view():
     if job.state == "done":
         resumed = (f"Resumed from {job.resumed_from:,} of {job.resumed_from + t.embed_total:,}. "
                    if job.resumed_from else "")
-        st.success(f"{resumed}CLIP done in {job.elapsed():,.0f} s: "
+        st.success(f"{resumed}CLIP done in {duration(job.elapsed())}: "
                    f"{r.get('images_embedded', 0):,} new "
                    f"vectors, {r.get('similar_groups', 0):,} similar groups. "
                    "See **Review duplicates** (Similar) and **Search**.")
@@ -518,7 +518,7 @@ def storage_panel():
                     f'files WHERE scan_id = {sid} AND sha256 IS NOT NULL) TO STDOUT WITH CSV '
                     f'HEADER" | Out-File -Encoding utf8 hashes.csv', language="powershell")
             st.caption(f"Connection string for other tools: `{info['url']}`. "
-                       "The password is in docker-compose.yml.")
+                       "The password is in .env.")
 
 
 def show():

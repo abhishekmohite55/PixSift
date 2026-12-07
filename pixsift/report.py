@@ -7,9 +7,19 @@ from pixsift.db import embeddings, files, groups, scans
 GB = 1024 ** 3
 
 
-def seconds(value: float | None) -> float | str:
-    """Seconds for a step, or "off" when the step was switched off (no time stored)."""
-    return "off" if value is None else round(value, 1)
+def duration(value: float) -> str:
+    """Readable time: "12.3 s" under a minute, "4 min 5 s" under an hour, else "1 h 2 min 3 s"."""
+    if value < 60:
+        return f"{value:.1f} s"
+    total = round(value)
+    h, rest = divmod(total, 3600)
+    m, s = divmod(rest, 60)
+    return f"{h} h {m} min {s} s" if h else f"{m} min {s} s"
+
+
+def seconds(value: float | None) -> str:
+    """Time for a step, or "off" when the step was switched off (no time stored)."""
+    return "off" if value is None else duration(value)
 
 
 def scan_report(engine, scan_id: int) -> dict:
@@ -56,12 +66,14 @@ def scan_report(engine, scan_id: int) -> dict:
         "images_with_vectors": with_vectors,
         "clip": clip_numbers(s),
         "seconds": {
-            "inventory": round(s.seconds_inventory or 0, 1),
+            "inventory": duration(s.seconds_inventory or 0),
             "reuse": seconds(s.seconds_reuse),
             "hash": seconds(s.seconds_hash),
-            "image_facts": round(s.seconds_facts or 0, 1),
+            "image_facts": duration(s.seconds_facts or 0),
             "phash": seconds(s.seconds_phash),
-            "clip": seconds(s.seconds_embed),
+            # No CLIP time but vectors exist: every image already had one, nothing new to time.
+            "clip": "reused" if s.seconds_embed is None and with_vectors
+            else seconds(s.seconds_embed),
         },
     }
 
@@ -100,7 +112,7 @@ def format_report(r: dict) -> str:
         if r["files_reused"] is not None else "Full scan (no earlier results reused)",
         f"Unreadable: {r['unreadable']:,}   Quarantined: {r['quarantined']:,}",
         clip_line(r),
-        "Time: " + ", ".join(f"{k} {v}" if v == "off" else f"{k} {v}s" for k, v in sec.items()),
+        "Time: " + ", ".join(f"{k} {v}" for k, v in sec.items()),
     ])
 
 
@@ -109,8 +121,9 @@ def clip_line(r: dict) -> str:
     if c is None:
         return f"CLIP: not run (images with vectors: {r['images_with_vectors']:,})"
     return (f"CLIP: {c['images']:,} images at {c['images_per_second']} images/s "
-            f"(GPU alone {c['gpu_images_per_second']}/s; waited {c['seconds_waiting_for_files']}"
-            f" s for files, {c['seconds_gpu']} s on the GPU)")
+            f"(GPU alone {c['gpu_images_per_second']}/s; waited "
+            f"{duration(c['seconds_waiting_for_files'])} for files, "
+            f"{duration(c['seconds_gpu'])} on the GPU)")
 
 
 def storage_info(engine, scan_id: int | None = None) -> dict:
