@@ -52,45 +52,53 @@ Measured on the author's own photo folder (Windows PC, NVIDIA GTX 1050 Ti):
 
 ## Setup (once, Windows)
 
+All commands run in **PowerShell**.
+
 ### 1. Install two programs
 
-- **Python 3.12** from <https://www.python.org/downloads/>. In the installer tick
-  **"Add python.exe to PATH"**.
 - **Docker Desktop** from <https://www.docker.com/products/docker-desktop/>. Open it once and wait
   for **Engine running**. PixSift keeps its scan results in a small database that runs in Docker.
+- **uv**, the tool that installs Python and every package for you:
 
-An NVIDIA GPU is optional. It makes the AI similarity step much faster.
+  ```powershell
+  powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+  ```
+
+  Close and reopen PowerShell afterwards so the `uv` command is found.
+
+You do not need to install Python yourself. An NVIDIA GPU is optional: it makes the AI similarity
+step much faster.
 
 ### 2. Get PixSift
-
-Download the ZIP from the green **Code** button on GitHub and unzip it, or run:
 
 ```powershell
 git clone https://github.com/abhishekmohite55/PixSift.git
 cd PixSift
 ```
 
-All commands below run in **PowerShell**, inside the PixSift folder.
+Or download the ZIP from the green **Code** button on GitHub, unzip it and open PowerShell in
+that folder. All commands below run inside the PixSift folder.
 
-### 3. Create a Python environment and install
+### 3. Install everything
 
 ```powershell
-py -3.12 -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install "torch<2.15" torchvision --index-url https://download.pytorch.org/whl/cu126
-pip install -e .
+uv sync
 ```
 
-- If PowerShell says *running scripts is disabled*, run
-  `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, then activate again.
-- The PyTorch line downloads about 2.5 GB. Install it before PixSift: a plain `pip install torch`
-  on Windows gets a version without GPU support. CUDA 12.6 builds still support older GPUs such
-  as the GTX 10xx series.
-- Check the GPU is found (optional):
-  `python -c "import torch; print(torch.cuda.is_available())"` should print `True`.
-  `False` means the AI step runs on the CPU, which works but is slower.
+This creates the `.venv` folder with Python 3.12, PixSift and every package it needs, including
+the GPU build of PyTorch (CUDA 12.6, which still supports older cards such as the GTX 10xx series).
+The first run downloads about 2.5 GB.
 
-### 4. Create your `.env` file
+### 4. Activate the environment
+
+```powershell
+.venv\Scripts\Activate.ps1
+```
+
+Your prompt now starts with `(pixsift)`. If PowerShell says *running scripts is disabled*, run
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, then activate again.
+
+### 5. Create your `.env` file
 
 ```powershell
 Copy-Item .env.example .env
@@ -100,20 +108,35 @@ notepad .env
 Choose a database user, password and name, and fill in every line. The file explains the format.
 `.env` stays on your PC.
 
-### 5. Start the database and check it
+### 6. Start the database
 
 ```powershell
 docker compose up -d --wait
+```
+
+Expected: `Container pixsift-db  Healthy`.
+
+### 7. Check the database
+
+```powershell
 pixsift db-check
 ```
 
-Expected: `Container pixsift-db  Healthy`, then `Database OK: ...`.
+Expected: `Database OK: ...`. This also creates the tables on the first run.
+
+### 8. Start the app
+
+```powershell
+pixsift ui
+```
+
+Your browser opens <http://localhost:8501>. Press **Ctrl+C** in PowerShell to stop the app.
 
 ---
 
 ## Run the app (every time)
 
-Double-click **`run-pixsift.bat`**, or in PowerShell:
+Open PowerShell in the PixSift folder and make sure Docker Desktop is running, then:
 
 ```powershell
 .venv\Scripts\Activate.ps1
@@ -121,7 +144,7 @@ docker compose up -d --wait
 pixsift ui
 ```
 
-Your browser opens <http://localhost:8501>. Press **Ctrl+C** in PowerShell to stop the app.
+**Update PixSift later:** `git pull`, then `uv sync`.
 
 ---
 
@@ -148,15 +171,24 @@ delete that folder yourself.
 **Safety:** before each move PixSift checks the file has not changed since the scan. The keeper
 is never moved, so every group keeps one copy. Nothing is ever overwritten.
 
-### Command line (optional)
+### Command line
+
+Every command runs with the environment activated (`.venv\Scripts\Activate.ps1`).
+`pixsift --help` lists them, and `pixsift <command> --help` shows the options of one.
 
 | Command | What it does |
 |---|---|
-| `pixsift scan "D:\Photos"` | Scan a folder (add `--full` to read every file again) |
-| `pixsift embed` | Run the AI similarity step on the latest scan |
-| `pixsift report` | Show the numbers for the latest scan |
-| `pixsift delete-scan 2 3` | Delete saved scans 2 and 3 (photos are not touched) |
-| `pixsift ui` | Start the web app |
+| `pixsift ui` | Opens the PixSift app in your browser (<http://localhost:8501>). Everything below can also be done from the app. |
+| `pixsift db-check` | Checks PixSift can reach its database, and creates or upgrades the tables. Run it after setup or when the app says it cannot reach the database. |
+| `pixsift scan "D:\Photos"` | Scans a folder and all its sub-folders for exact and near duplicates, then prints the report. Only reads files, never changes them. Unchanged files reuse results from earlier scans, so a re-scan takes seconds. |
+| `pixsift scan "D:\Photos" --full` | Same, but reads every file again instead of reusing earlier results. |
+| `pixsift scan "D:\Photos" --no-exact` | Skips the exact (SHA-256) check. |
+| `pixsift scan "D:\Photos" --no-near` | Skips the near (pHash) check. |
+| `pixsift embed` | Runs the AI step (CLIP) on the latest scan: finds similar shots and enables text search. The first run downloads the model (about 600 MB). If stopped, it continues where it left off. |
+| `pixsift embed --scan-id 3` | Same, for scan 3. |
+| `pixsift report` | Prints the numbers for the latest scan: photos, groups, space that can be freed, time per step. |
+| `pixsift report --scan-id 3` | Same, for scan 3. |
+| `pixsift delete-scan 2 3` | Deletes saved scans 2 and 3 from the database after you type `yes`. Your photos, the quarantine folder and the AI vectors are kept. |
 
 ---
 
@@ -176,7 +208,11 @@ Restart the app after editing. Passwords live in `.env`, never in `config.yaml`.
 
 - **"PixSift cannot reach its database":** open Docker Desktop, wait for *Engine running*, run
   `docker compose up -d --wait`, then refresh the page.
-- **`pixsift` is not recognized:** run `.venv\Scripts\Activate.ps1` first.
+- **`pixsift` is not recognized:** run `.venv\Scripts\Activate.ps1` first (inside the PixSift folder).
+- **`uv` is not recognized:** close and reopen PowerShell after installing uv.
+- **The AI step is slow:** check the GPU is found with
+  `python -c "import torch; print(torch.cuda.is_available())"`. `False` means it runs on the
+  CPU, which works but is slower.
 - **Port 5433 is in use:** change `5433` in `docker-compose.yml` and in the URLs in `.env`.
 - **The app looks plain:** start it from the PixSift folder (`pixsift ui` does this).
 
