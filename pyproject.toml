@@ -18,14 +18,29 @@ dependencies = [
     "streamlit>=1.35",
     "psycopg[binary]>=3.1",
     "pgvector>=0.3",
-    # Stage 4 (CLIP). Install torch first from the CUDA 12.6 index (see README): cu12.8+ builds
-    # dropped the GTX 10xx (Pascal) GPUs, and cu12.6 builds stop at 2.15.
+    # Stage 4 (CLIP). uv takes torch + torchvision from the CUDA 12.6 index (see [tool.uv] below):
+    # cu12.8+ builds dropped the GTX 10xx (Pascal) GPUs, and cu12.6 builds stop at 2.15.
     "torch<2.15",
+    "torchvision",
     "open_clip_torch>=2.24",
 ]
 
-[project.optional-dependencies]
+[dependency-groups]
+# Installed by `uv sync` by default.
 dev = ["pytest>=8", "ruff>=0.5"]
+
+[tool.uv]
+# PixSift runs on Windows; Linux kept so the lock also works there. No macOS CUDA wheels exist.
+environments = ["sys_platform == 'win32'", "sys_platform == 'linux'"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu126" }
+torchvision = { index = "pytorch-cu126" }
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
 
 [project.scripts]
 pixsift = "pixsift.cli:main"
